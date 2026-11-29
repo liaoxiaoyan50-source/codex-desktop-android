@@ -30,6 +30,50 @@ public final class AndroidProcessPopulation {
         return false;
     }
 
+    /** One bounded probe per observation channel; never reads sibling content. */
+    private static String siblingDiagnosis(int pid, Exception cause) {
+        StringBuilder out = new StringBuilder("Sibling proc identity is unreadable; self=");
+        out.append(Process.myPid()).append('/').append(Process.myUid())
+           .append('/').append(android.app.Application.getProcessName());
+        out.append(" target=").append(pid);
+        try {
+            java.io.File[] entries = new java.io.File("/proc").listFiles();
+            int listed = 0; boolean seen = false;
+            if (entries != null) for (java.io.File e : entries) {
+                String name = e.getName();
+                if (name.length() > 0 && name.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                    listed++;
+                    if (Integer.toString(pid).equals(name)) seen = true;
+                }
+            }
+            out.append(" procListed=").append(listed).append(" targetInList=").append(seen);
+        } catch (Exception e) { out.append(" procListedErr=").append(e.getClass().getSimpleName()); }
+        try {
+            android.system.StructStat s = android.system.Os.stat("/proc/" + pid);
+            out.append(" statUid=").append(s.st_uid).append(" statMode=").append(Integer.toOctalString(s.st_mode));
+        } catch (android.system.ErrnoException e) { out.append(" statErrno=").append(e.errno); }
+        catch (Exception e) { out.append(" statErr=").append(e.getClass().getSimpleName()); }
+        try {
+            out.append(" selfStat=").append(Files.readString(Path.of("/proc/self/stat")).length()).append("B");
+        } catch (Exception e) { out.append(" selfStatErr=").append(e.getClass().getSimpleName()); }
+        try {
+            out.append(" siblingCmdline=").append(Files.readString(Path.of("/proc", Integer.toString(pid), "cmdline")).length()).append("B");
+        } catch (Exception e) { out.append(" siblingCmdlineErr=").append(e.getClass().getSimpleName()); }
+        try {
+            out.append(" kill0=");
+            android.system.Os.kill(pid, 0);
+            out.append("ok");
+        } catch (android.system.ErrnoException e) { out.append("errno").append(e.errno); }
+        catch (Exception e) { out.append("err=").append(e.getClass().getSimpleName()); }
+        try {
+            byte[] context = Files.readAllBytes(Path.of("/proc/self/attr/current"));
+            out.append(" selinux=").append(new String(context, java.nio.charset.StandardCharsets.UTF_8).trim());
+        } catch (Exception e) { out.append(" selinuxErr=").append(e.getClass().getSimpleName()); }
+        out.append(" cause=").append(cause);
+        String text = out.toString();
+        return text.length() <= 1200 ? text : text.substring(0, 1200) + "[truncated]";
+    }
+
     public static JSONObject capture(Context context) throws Exception {
         int uid = context.getApplicationInfo().uid;
         if (uid < 10000 || uid != Process.myUid())
@@ -54,15 +98,14 @@ public final class AndroidProcessPopulation {
             try {
                 stat = Files.readString(Path.of("/proc", Integer.toString(item.pid), "stat"));
             } catch (java.nio.file.NoSuchFileException absent) {
-                // ActivityManager's snapshot can outlive the process it names: the
-                // UI process may be restarted while the runtime prepares, leaving a
-                // listed pid whose /proc entry no longer exists. Re-query; skip
-                // only entries that are really gone. requireCurrent re-captures the
-                // population before fork, so skipping a vanished entry does not
-                // weaken the contract; the runtime entry itself is Process.myPid()
-                // and its /proc entry cannot vanish while capture runs.
+                // ActivityManager's snapshot can outlive the process it names, and
+                // some vendor kernels hide same-UID sibling proc entries entirely
+                // (ENOENT on lookup). Re-query first; if the system still lists the
+                // pid, export a bounded proc-visibility diagnosis instead of a bare
+                // stack trace, so the real visibility matrix is observable on the
+                // device and the contract can be repaired from evidence.
                 if (!processPresent(manager, uid, item.pid)) continue;
-                throw absent;
+                throw new SecurityException(siblingDiagnosis(item.pid, absent), absent);
             }
             long ticks = startTime(stat, item.pid);
             processes.put(new JSONObject().put("pid", item.pid).put("processName", item.processName)
