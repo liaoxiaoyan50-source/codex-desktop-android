@@ -21,6 +21,15 @@ public final class AndroidProcessPopulation {
     private static final int PID_UPPER_EXCLUSIVE = 4 * 1024 * 1024;
     private AndroidProcessPopulation() {}
 
+    /** True when the current system list still names this pid for the app uid. */
+    private static boolean processPresent(ActivityManager manager, int uid, int pid) {
+        var now = manager.getRunningAppProcesses();
+        if (now == null) return false;
+        for (ActivityManager.RunningAppProcessInfo item : now)
+            if (item.uid == uid && item.pid == pid) return true;
+        return false;
+    }
+
     public static JSONObject capture(Context context) throws Exception {
         int uid = context.getApplicationInfo().uid;
         if (uid < 10000 || uid != Process.myUid())
@@ -41,7 +50,21 @@ public final class AndroidProcessPopulation {
             if (!(self.equals(item.processName) || runtimeName.equals(item.processName)))
                 throw new SecurityException("Unexpected Android process shares the app UID: "
                         + item.processName);
-            long ticks = startTime(Files.readString(Path.of("/proc", Integer.toString(item.pid), "stat")), item.pid);
+            String stat;
+            try {
+                stat = Files.readString(Path.of("/proc", Integer.toString(item.pid), "stat"));
+            } catch (java.nio.file.NoSuchFileException absent) {
+                // ActivityManager's snapshot can outlive the process it names: the
+                // UI process may be restarted while the runtime prepares, leaving a
+                // listed pid whose /proc entry no longer exists. Re-query; skip
+                // only entries that are really gone. requireCurrent re-captures the
+                // population before fork, so skipping a vanished entry does not
+                // weaken the contract; the runtime entry itself is Process.myPid()
+                // and its /proc entry cannot vanish while capture runs.
+                if (!processPresent(manager, uid, item.pid)) continue;
+                throw absent;
+            }
+            long ticks = startTime(stat, item.pid);
             processes.put(new JSONObject().put("pid", item.pid).put("processName", item.processName)
                     .put("startTimeTicks", ticks));
             if (item.pid == Process.myPid() && runtimeName.equals(item.processName)) hasRuntime = true;
