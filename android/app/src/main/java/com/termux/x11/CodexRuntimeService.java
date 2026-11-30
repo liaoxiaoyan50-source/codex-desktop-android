@@ -821,9 +821,19 @@ public final class CodexRuntimeService extends Service {
             }
             // Use the same bounded startup budget as native preparation. A live
             // client without a window must not leave an endless loading screen.
+            // A first-run PRoot rootfs installation can legitimately run for
+            // minutes, so the deadline is renewed while the runtime transcript
+            // keeps making observable progress; a stall still fails after 90s,
+            // and a 15-minute ceiling bounds even a healthy long installation.
             long windowDeadline = SystemClock.elapsedRealtime() + java.util.concurrent.TimeUnit.SECONDS.toMillis(90);
+            long overallDeadline = SystemClock.elapsedRealtime() + java.util.concurrent.TimeUnit.MINUTES.toMillis(15);
+            String lastTranscript = null;
             while (!clientReady.isDone()) {
                 String transcript = com.ai.codex.CodexStartupLog.readTail(runtimeLog);
+                if (transcript != null && !transcript.equals(lastTranscript)) {
+                    lastTranscript = transcript;
+                    windowDeadline = SystemClock.elapsedRealtime() + java.util.concurrent.TimeUnit.SECONDS.toMillis(90);
+                }
                 mainHandler.post(() -> {
                     if (!destroyed && !stopping && runtime == executorRuntime
                             && "starting".equals(phase) && startupLog.runtime(transcript)) broadcastPhase();
@@ -842,7 +852,9 @@ public final class CodexRuntimeService extends Service {
                 if (started.waitFor(1, java.util.concurrent.TimeUnit.SECONDS))
                     throw new IOException("Codex 在窗口打开前已退出（代码 " + started.exitValue() + ").");
                 if (SystemClock.elapsedRealtime() >= windowDeadline)
-                    throw new IOException("Codex 窗口未能在 90 秒内显示。请在 Android 工具中导出日志；也可选择兼容模式后重新启动。");
+                    throw new IOException("Codex 启动停滞超过 90 秒未打开窗口。请在 Android 工具中导出日志；也可选择兼容模式后重新启动。");
+                if (SystemClock.elapsedRealtime() >= overallDeadline)
+                    throw new IOException("Codex 首次安装超过 15 分钟仍未完成。请在 Android 工具中导出日志后重试。");
             }
             int exit = started.waitFor();
             Log.i("Codex", "Linux exited with " + exit);
