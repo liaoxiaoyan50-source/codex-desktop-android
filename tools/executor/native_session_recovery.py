@@ -7,6 +7,7 @@ all other processes of the application UID prevent recovery.
 """
 import errno
 import os
+import sys
 
 APPLICATION_PROCESSES_SCHEMA = "codex.android-process-population.v1"
 APPLICATION_PROCESSES_SOURCE = "android.app.ActivityManager.getRunningAppProcesses"
@@ -220,7 +221,16 @@ def observe_uid_quiescence(allowed):
                         raise FileExistsError("Another application UID process prevents session recovery")
         # A process hidden from /proc is still found by the kernel permission
         # check, across every possible PID. Skip only the pinned allowlist.
+        # This scan is one syscall per possible pid; on vendor mounts with
+        # per-denial SELinux auditing it can run for minutes, so emit bounded
+        # progress to stderr: the Android window wait renews its deadline on
+        # transcript progress instead of failing at a fixed 90 seconds.
+        print("codex-quiescence: scanning the full kernel pid space for survivors; "
+              "this can take minutes on this device", file=sys.stderr, flush=True)
         for pid in range(1, LINUX_PID_MAX_LIMIT):
+            if pid and not pid & 0xFFFFF:
+                print(f"codex-quiescence: scanned {pid} of {LINUX_PID_MAX_LIMIT} pids",
+                      file=sys.stderr, flush=True)
             if pid not in expected and _signal_zero(pid):
                 if _allowed_thread(pid, expected):
                     observed_threads.add(pid)
