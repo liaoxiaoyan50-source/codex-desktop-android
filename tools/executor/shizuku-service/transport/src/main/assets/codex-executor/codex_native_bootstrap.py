@@ -291,6 +291,11 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
         loop.remove_reader(control_fd)
         cancelled.set()
 
+    def progress(message):
+        # stderr reaches runtime.log; the Android window wait renews its
+        # deadline while this transcript keeps making observable progress.
+        print(f"[codex-bootstrap] {message}", file=sys.stderr, flush=True)
+
     stage = "control"
     try:
         paths = identity(uid, parent, nonce, launch_path, launch_origin=launch_origin)
@@ -300,12 +305,14 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
         reader_registered = True
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, cancelled.set)
+        progress("loading runtime modules")
         stage = "imports"
         from tools.executor.native_runtime_acquisition import NativeRuntimeAcquisition, SessionExecServer
         from tools.executor.native_runtime_startup import StartupManifest, read_launch
         from tools.executor.native_path_uri import path_uri
         from tools.executor.native_host_bootstrap_v2 import installed_host_factory
         from tools.executor.private_exec_broker import PrivateSessionOwner
+        progress("reading executor deployment")
         stage = "deployment"
         config = deployment(apk, launch_origin=launch_origin)
         launch = read_launch(launch_path, uid=uid, broker_directory=paths.broker / nonce,
@@ -313,6 +320,7 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
         stage = "native_inventory"
         options, environment, native = production_options(config, launch["workspace"], launch_origin=launch_origin)
         host_factory = installed_host_factory(apk, config, options, native)
+        progress("opening the native broker; verifying session identities")
         stage = "broker_open"
         recovery = {}
         if launch_origin == "android-app":
@@ -322,8 +330,10 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
                         "parent_pid": parent, "workspace": launch["workspace"]}
         owner = PrivateSessionOwner(paths.broker,
             boot_epoch=launch["bootEpoch"] if launch_origin == "android-app" else None, **recovery)
+        progress("claiming the process session; recovery may scan the pid space for minutes")
         stage = "workspace_claim"
         owner.begin_process_session(launch["workspace"])
+        progress("importing the native backend factory")
         stage = "factory_import"
         module = importlib.import_module(FACTORY.split(":", 1)[0])
         if not getattr(module, "__file__", "").startswith(apk + "/assets/codex-executor/"):
