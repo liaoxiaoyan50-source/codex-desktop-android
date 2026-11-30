@@ -56,6 +56,9 @@ public final class CodexActivity extends CodexDisplayActivity {
             @Override public void handleOnBackPressed() { showExitOptions(); }
         });
         CodexAndroidBridge.start(this);
+        // Publish this process's kernel identity for the :runtime sibling, which
+        // may face a per-process procfs mount that hides same-UID siblings.
+        com.ai.codex.shizukuexec.AndroidProcessPopulation.reportSelfIdentity(this);
         com.ai.codex.phone.PhoneControl.get(this).startHost();
         acceptConnectorCallback(getIntent());
         // The desktop client enforces a minimum window height. Keep its canvas

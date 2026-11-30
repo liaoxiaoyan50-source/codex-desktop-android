@@ -5,6 +5,7 @@ import android.content.Context;
 import android.os.Process;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -20,6 +21,51 @@ public final class AndroidProcessPopulation {
     // Linux PID_MAX_LIMIT for a 64-bit kernel; shared with the native contract.
     private static final int PID_UPPER_EXCLUSIVE = 4 * 1024 * 1024;
     private AndroidProcessPopulation() {}
+
+    private static final String REPORT_SCHEMA = "codex.android-process-identity-report.v1";
+    private static final String REPORT_NAME = "process-identity-report.json";
+
+    /** The main process pins its own kernel identity in the app's private
+     * directory so a sibling on a per-process procfs mount can still anchor it.
+     * Writing is a no-op outside the main process. */
+    public static void reportSelfIdentity(Context context) {
+        if (!context.getPackageName().equals(android.app.Application.getProcessName())) return;
+        try {
+            long ticks = startTime(Files.readString(Path.of("/proc/self/stat")), Process.myPid());
+            JSONObject report = new JSONObject()
+                    .put("schema", REPORT_SCHEMA)
+                    .put("pid", Process.myPid())
+                    .put("processName", context.getPackageName())
+                    .put("startTimeTicks", ticks);
+            File directory = context.getFilesDir();
+            File temporary = new File(directory, REPORT_NAME + "." + Process.myPid());
+            Files.write(temporary.toPath(), report.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            File target = new File(directory, REPORT_NAME);
+            if (!temporary.renameTo(target)) Files.move(temporary.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception ignored) {
+            // capture() reports a missing or stale file explicitly; UI must not crash here.
+        }
+    }
+
+    /** Sibling identity from the private-directory self-report, bound to the
+     * AMS entry by pid and process name. */
+    private static long reportedTicks(Context context, int pid, String processName) throws Exception {
+        Path report = new File(context.getFilesDir(), REPORT_NAME).toPath();
+        JSONObject value;
+        try {
+            value = new JSONObject(Files.readString(report));
+        } catch (java.io.IOException absent) {
+            throw new SecurityException("Sibling identity report is missing; restart the application", absent);
+        }
+        if (!REPORT_SCHEMA.equals(value.optString("schema"))
+                || value.optInt("pid", -1) != pid
+                || !processName.equals(value.optString("processName")))
+            throw new SecurityException("Sibling identity report is stale; restart the application");
+        long ticks = value.optLong("startTimeTicks", -1);
+        if (ticks <= 0) throw new SecurityException("Sibling identity report lacks a kernel start time");
+        return ticks;
+    }
 
     public static JSONObject capture(Context context) throws Exception {
         int uid = context.getApplicationInfo().uid;
@@ -41,7 +87,32 @@ public final class AndroidProcessPopulation {
             if (!(self.equals(item.processName) || runtimeName.equals(item.processName)))
                 throw new SecurityException("Unexpected Android process shares the app UID: "
                         + item.processName);
-            long ticks = startTime(Files.readString(Path.of("/proc", Integer.toString(item.pid), "stat")), item.pid);
+            String stat;
+            if (item.pid == Process.myPid()) {
+                // A per-process procfs view always exposes the reading process.
+                stat = Files.readString(Path.of("/proc/self/stat"));
+            } else {
+                try {
+                    stat = Files.readString(Path.of("/proc", Integer.toString(item.pid), "stat"));
+                } catch (java.nio.file.NoSuchFileException absent) {
+                    // Vendor kernels can mount /proc with a per-process view that
+                    // hides every sibling, including same-UID zygote forks
+                    // (observed: procListed=1, kill(pid,0) allowed, standard
+                    // untrusted_app domain). The kernel still resolves the pid, so
+                    // pin the sibling identity with the main process's self-report
+                    // (kernel stat written into the app's private directory) plus
+                    // the fresh AMS list and a zero-signal liveness check. On
+                    // devices with a full /proc the direct read keeps the original
+                    // kernel-backed contract.
+                    long ticks = reportedTicks(context, item.pid, item.processName);
+                    android.system.Os.kill(item.pid, 0);
+                    processes.put(new JSONObject().put("pid", item.pid).put("processName", item.processName)
+                            .put("startTimeTicks", ticks));
+                    if (runtimeName.equals(item.processName)) hasRuntime = true;
+                    continue;
+                }
+            }
+            long ticks = startTime(stat, item.pid);
             processes.put(new JSONObject().put("pid", item.pid).put("processName", item.processName)
                     .put("startTimeTicks", ticks));
             if (item.pid == Process.myPid() && runtimeName.equals(item.processName)) hasRuntime = true;

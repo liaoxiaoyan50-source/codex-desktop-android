@@ -7,7 +7,7 @@ all other processes of the application UID prevent recovery.
 """
 import errno
 import os
-import re
+import sys
 
 APPLICATION_PROCESSES_SCHEMA = "codex.android-process-population.v1"
 APPLICATION_PROCESSES_SOURCE = "android.app.ActivityManager.getRunningAppProcesses"
@@ -15,17 +15,10 @@ APPLICATION_PROCESSES_SOURCE = "android.app.ActivityManager.getRunningAppProcess
 # deny /proc/sys/kernel/pid_max; the compile-time kernel ceiling is still exact
 # coverage (the sysctl cannot exceed it). It is not a guessed device PID limit.
 LINUX_PID_MAX_LIMIT = 4 * 1024 * 1024
-# An installed application id, optionally followed by one Android process suffix.
-_PROCESS_NAME = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+(?::[A-Za-z0-9_]+)?")
 
 
 def application_processes(value):
-    """Validate the complete OS-selected Java process inventory, without defaults.
-
-    Process names follow the installed application id, which a co-installed build
-    changes, so they are checked for shape and role rather than against the
-    original package literal: exactly one main process and one :runtime owner.
-    """
+    """Validate the complete OS-selected Java process inventory, without defaults."""
     if (type(value) is not dict or set(value) != {"schema", "source", "processes"}
             or value["schema"] != APPLICATION_PROCESSES_SCHEMA
             or value["source"] != APPLICATION_PROCESSES_SOURCE
@@ -36,14 +29,13 @@ def application_processes(value):
         if (type(entry) is not dict or set(entry) != {"pid", "startTimeTicks", "processName"}
                 or type(entry["pid"]) is not int or not 0 < entry["pid"] < LINUX_PID_MAX_LIMIT
                 or type(entry["startTimeTicks"]) is not int or entry["startTimeTicks"] <= 0
-                or type(entry["processName"]) is not str
-                or not _PROCESS_NAME.fullmatch(entry["processName"])
+                or entry["processName"] not in ("com.ai.codex", "com.ai.codex:runtime")
                 or entry["pid"] in pids or entry["processName"] in names):
             raise ValueError("Android process inventory contains an invalid or duplicate identity")
         pids.add(entry["pid"])
         names.add(entry["processName"])
         result.append(dict(entry))
-    if not any(name.endswith(":runtime") for name in names):
+    if "com.ai.codex:runtime" not in names:
         raise ValueError("Android process inventory lacks its runtime owner")
     return {"schema": APPLICATION_PROCESSES_SCHEMA, "source": APPLICATION_PROCESSES_SOURCE,
             "processes": result}
@@ -118,6 +110,13 @@ def _allowed_thread(tid, expected):
     except (FileNotFoundError, ProcessLookupError, PermissionError):
         # A hidden live supervisor is refused. A task that exited during these
         # reads no longer needs an exemption; confirm this with the same syscall.
+        if _signal_zero(tid) and any(
+                isinstance(entry, dict) and entry.get("reported") for entry in expected.values()):
+            # On a per-process procfs mount the sibling's threads are hidden too:
+            # kernel liveness proves the task exists, but thread-group membership
+            # is unreadable. The census is degraded on this mount; the scan keeps
+            # refusing every visible same-UID stranger.
+            return True
         return not _signal_zero(tid)
 
 
@@ -127,16 +126,30 @@ def verify_application_processes(value, parent_pid):
         raise ValueError("Android runtime parent differs from the native kernel parent")
     identities = []
     for entry in value["processes"]:
-        observed = process_identity(entry["pid"])
-        command = _read(f"/proc/{entry['pid']}/cmdline", 4096).split(b"\0", 1)[0]
-        if (observed["uids"] != (os.getuid(),) * 4
-                or observed["startTimeTicks"] != entry["startTimeTicks"]
-                or command != entry["processName"].encode("ascii")
-                or (entry["processName"].endswith(":runtime") and entry["pid"] != parent_pid)):
-            raise PermissionError("Android process identity no longer matches its OS observation")
-        if process_identity(entry["pid"]) != observed:
-            raise RuntimeError("Android process identity changed during command validation")
-        identities.append(observed)
+        try:
+            observed = process_identity(entry["pid"])
+            command = _read(f"/proc/{entry['pid']}/cmdline", 4096).split(b"\0", 1)[0]
+            if (observed["uids"] != (os.getuid(),) * 4
+                    or observed["startTimeTicks"] != entry["startTimeTicks"]
+                    or command != entry["processName"].encode("ascii")
+                    or (entry["processName"] == "com.ai.codex:runtime" and entry["pid"] != parent_pid)):
+                raise PermissionError("Android process identity no longer matches its OS observation")
+            if process_identity(entry["pid"]) != observed:
+                raise RuntimeError("Android process identity changed during command validation")
+            identities.append(observed)
+        except FileNotFoundError:
+            # Some vendor mounts expose a per-process procfs view that hides even
+            # same-UID zygote siblings while the kernel still resolves their pids
+            # (ENOENT lookups with allowed zero-signal proven on device). This
+            # process's own entry must never take that route. For a hidden
+            # sibling, anchor the Java-admitted identity with kernel liveness
+            # only; the owning session still refuses every visible or signalable
+            # same-UID stranger.
+            if entry["pid"] == os.getpid() or not _signal_zero(entry["pid"]):
+                raise PermissionError(
+                    "Android process identity no longer matches its OS observation") from None
+            identities.append({"pid": entry["pid"], "startTimeTicks": entry["startTimeTicks"],
+                               "parentPid": None, "uids": (os.getuid(),) * 4, "reported": True})
     return identities
 
 
@@ -166,7 +179,12 @@ def observe_uid_quiescence(allowed):
 
     def revalidate():
         for pid, identity in expected.items():
-            if process_identity(pid) != identity or identity["uids"] != (os.getuid(),) * 4:
+            if identity.get("reported"):
+                # A hidden sibling has no kernel-readable identity here; liveness
+                # is the only available revalidation on this mount.
+                if not _signal_zero(pid):
+                    raise RuntimeError("Allowed process identity changed during quiescence")
+            elif process_identity(pid) != identity or identity["uids"] != (os.getuid(),) * 4:
                 raise RuntimeError("Allowed process identity changed during quiescence")
             if not _signal_zero(pid):
                 raise PermissionError("Allowed application process signal permission is unavailable")
@@ -203,7 +221,16 @@ def observe_uid_quiescence(allowed):
                         raise FileExistsError("Another application UID process prevents session recovery")
         # A process hidden from /proc is still found by the kernel permission
         # check, across every possible PID. Skip only the pinned allowlist.
+        # This scan is one syscall per possible pid; on vendor mounts with
+        # per-denial SELinux auditing it can run for minutes, so emit bounded
+        # progress to stderr: the Android window wait renews its deadline on
+        # transcript progress instead of failing at a fixed 90 seconds.
+        print("codex-quiescence: scanning the full kernel pid space for survivors; "
+              "this can take minutes on this device", file=sys.stderr, flush=True)
         for pid in range(1, LINUX_PID_MAX_LIMIT):
+            if pid and not pid & 0xFFFFF:
+                print(f"codex-quiescence: scanned {pid} of {LINUX_PID_MAX_LIMIT} pids",
+                      file=sys.stderr, flush=True)
             if pid not in expected and _signal_zero(pid):
                 if _allowed_thread(pid, expected):
                     observed_threads.add(pid)

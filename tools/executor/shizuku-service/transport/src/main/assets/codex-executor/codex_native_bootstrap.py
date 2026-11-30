@@ -305,6 +305,11 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
         loop.remove_reader(control_fd)
         cancelled.set()
 
+    def progress(message):
+        # stderr reaches runtime.log; the Android window wait renews its
+        # deadline while this transcript keeps making observable progress.
+        print(f"[codex-bootstrap] {message}", file=sys.stderr, flush=True)
+
     stage = "control"
     trace_stage(stage)
     try:
@@ -315,6 +320,7 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
         reader_registered = True
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, cancelled.set)
+        progress("loading runtime modules")
         stage = "imports"
         trace_stage(stage)
         from tools.executor.native_runtime_acquisition import NativeRuntimeAcquisition, SessionExecServer
@@ -322,6 +328,7 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
         from tools.executor.native_path_uri import path_uri
         from tools.executor.native_host_bootstrap_v2 import installed_host_factory
         from tools.executor.private_exec_broker import PrivateSessionOwner
+        progress("reading executor deployment")
         stage = "deployment"
         trace_stage(stage)
         config = deployment(apk, launch_origin=launch_origin)
@@ -331,6 +338,7 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
         trace_stage(stage)
         options, environment, native = production_options(config, launch["workspace"], launch_origin=launch_origin)
         host_factory = installed_host_factory(apk, config, options, native)
+        progress("opening the native broker; verifying session identities")
         stage = "broker_open"
         trace_stage(stage)
         recovery = {}
@@ -341,9 +349,11 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
                         "parent_pid": parent, "workspace": launch["workspace"]}
         owner = PrivateSessionOwner(paths.broker,
             boot_epoch=launch["bootEpoch"] if launch_origin == "android-app" else None, **recovery)
+        progress("claiming the process session; recovery may scan the pid space for minutes")
         stage = "workspace_claim"
         trace_stage(stage)
         owner.begin_process_session(launch["workspace"])
+        progress("importing the native backend factory")
         stage = "factory_import"
         trace_stage(stage)
         module = importlib.import_module(FACTORY.split(":", 1)[0])
