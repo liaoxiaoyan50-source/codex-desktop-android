@@ -16,7 +16,8 @@ import sys
 import zipfile
 
 from codex_shizuku_bootstrap import (
-    installed_backend_options, report, report_cleanup_failure, report_setup_failure, strict_json,
+    adopt_diagnostic_stderr, installed_backend_options, report, report_cleanup_failure,
+    report_setup_failure, strict_json,
 )
 
 # The installed application id is a build input, not a literal: a co-installed
@@ -309,6 +310,11 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
     trace_stage(stage)
     try:
         paths = identity(uid, parent, nonce, launch_path, launch_origin=launch_origin)
+        # The installed engine writes ordinary diagnostics to stderr while it
+        # loads ("[codex-bootstrap] loading runtime modules"). fd 2 is also the
+        # private lifecycle pipe, so take the protocol off fd 2 before any
+        # runtime module is imported; stderr then lands in this private log.
+        adopt_diagnostic_stderr(paths.data / "files" / "native-bootstrap-stderr.log")
         os.set_inheritable(control_fd, False)
         os.set_blocking(control_fd, False)
         loop.add_reader(control_fd, control_ready)
