@@ -37,7 +37,9 @@ final class NativeLaunch {
         File data = applicationLaunch ? dataPaths.canonicalRoot() : declaredData;
         File files = new File(data, "files");
         int uid = context.getApplicationInfo().uid;
-        workspace = privateDirectory(new File(files, "projects"), uid).getPath();
+        File workspaceDirectory = privateDirectory(new File(files, "projects"), uid);
+        NativeWorkspaceAdmission.prepare(files, workspaceDirectory, uid);
+        workspace = workspaceDirectory.getPath();
         File endpoint = endpointDirectory(data, uid);
         endpointRoot = endpoint.getPath();
         nonce = UUID.randomUUID().toString().replace("-", "");

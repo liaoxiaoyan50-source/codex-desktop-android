@@ -813,6 +813,7 @@ public final class CodexRuntimeService extends Service {
             Map<String, String> openEnvironment = new HashMap<>(builder.environment());
             mainHandler.post(() -> { conversationCommand = openArgs; conversationEnvironment = openEnvironment; });
             File runtimeLog = new File(getFilesDir(), "runtime.log");
+            rotateRuntimeLog(runtimeLog);
             builder.redirectErrorStream(true).redirectOutput(runtimeLog);
             startupStep(runtime, "正在启动 Codex 桌面进程…");
             synchronized (lifecycleLock) {
@@ -958,6 +959,20 @@ public final class CodexRuntimeService extends Service {
             });
         }
     }
+    /** Keep the previous launch transcript for export; never append across launches. */
+    private static void rotateRuntimeLog(File runtimeLog) {
+        File previous = new File(runtimeLog.getParentFile(), "runtime.log.1");
+        try {
+            if (runtimeLog.isFile() && runtimeLog.length() > 0) {
+                java.nio.file.Files.deleteIfExists(previous.toPath());
+                java.nio.file.Files.move(runtimeLog.toPath(), previous.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (Exception error) {
+            Log.w("Codex", "Cannot rotate runtime log", error);
+        }
+    }
+
     private static void requireReadableFile(File root, String relative) throws IOException {
         File component = new File(root, relative);
         if (!component.isFile() || !component.canRead()) {

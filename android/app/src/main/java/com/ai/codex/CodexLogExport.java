@@ -28,7 +28,7 @@ public final class CodexLogExport {
         }
         String name = "codex-logs-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()) + "-" + UUID.randomUUID().toString().substring(0, 8) + ".zip";
         Path target = folder.resolve(name), temporary = folder.resolve("." + name + ".partial");
-        StringBuilder notes = new StringBuilder("Codex diagnostics. Each source is limited to its last 2 MiB.\nKnown credential patterns are redacted; inspect before sharing.\n");
+        StringBuilder notes = new StringBuilder("Codex diagnostics. Large files keep a bounded head and tail (2 MiB total).\nKnown credential patterns are redacted; inspect before sharing.\n");
         try {
             try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(temporary, StandardOpenOption.CREATE_NEW))) {
                 JSONObject device = new JSONObject().put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
@@ -37,11 +37,13 @@ public final class CodexLogExport {
                     .put("versionName", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName)
                     .put("versionCode", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode());
                 entry(zip, "device.json", device.toString(2));
-                for (String file : new String[]{"runtime.log", "last-startup-error.txt", "shared-storage-status.json",
+                collectHeadTail(zip, context.getFilesDir().toPath().resolve("runtime.log"), "runtime.log", notes);
+                collect(zip, context.getFilesDir().toPath().resolve("runtime.log.1"), "runtime.log.1", notes);
+                for (String file : new String[]{"last-startup-error.txt", "shared-storage-status.json",
                         "native-bootstrap-stage.txt", "native-bootstrap-progress.log",
                         "native-executor-status.json", "native-bootstrap-crash.txt",
                         "native-bootstrap-stderr.log", "native-runtime-prune.log", "native-python-tree-diff.txt",
-                        "native-quiescence-progress.log"})
+                        "native-quiescence-progress.log", "native-workspace-diagnostic.log"})
                     collect(zip, context.getFilesDir().toPath().resolve(file), file, notes);
                 try {
                     Path state = CodexStoragePaths.guestHome(context).resolve(".local/state");
@@ -62,6 +64,34 @@ public final class CodexLogExport {
             return target.toFile();
         } catch (Exception error) { Files.deleteIfExists(temporary); throw error; }
     }
+    /**
+     * A long desktop session can emit megabytes of reconnect chatter after the
+     * one startup error that matters. Keep the head (launch diagnostics) and
+     * the tail (latest state) instead of only the tail.
+     */
+    private static void collectHeadTail(ZipOutputStream zip, Path file, String name, StringBuilder notes) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) { notes.append("Not available: ").append(name).append('\n'); return; }
+        try {
+            long size = Files.size(file);
+            if (size <= LIMIT) { collect(zip, file, name, notes); return; }
+            final int headSize = 512 * 1024, tailSize = LIMIT - headSize;
+            byte[] head = new byte[headSize], tail = new byte[tailSize];
+            try (RandomAccessFile stream = new RandomAccessFile(file.toFile(), "r")) {
+                stream.readFully(head);
+                stream.seek(size - tailSize);
+                stream.readFully(tail);
+            }
+            StringBuilder text = new StringBuilder(headSize + tailSize + 128);
+            text.append(new String(head, StandardCharsets.UTF_8));
+            text.append("\n\n[codex-export: ").append(size).append(" bytes; middle omitted; tail follows]\n\n");
+            text.append(new String(tail, StandardCharsets.UTF_8));
+            entry(zip, name, text.toString());
+            notes.append("Head+tail: ").append(name).append('\n');
+        } catch (IOException error) {
+            notes.append("Read failed: ").append(name).append(" (may have rotated)\n");
+        }
+    }
+
     private static void collect(ZipOutputStream zip, Path file, String name, StringBuilder notes) throws IOException {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) { notes.append("Not available: ").append(name).append('\n'); return; }
         try (RandomAccessFile stream = new RandomAccessFile(file.toFile(), "r")) {
