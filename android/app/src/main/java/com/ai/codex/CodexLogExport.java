@@ -37,7 +37,11 @@ public final class CodexLogExport {
                     .put("versionName", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName)
                     .put("versionCode", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode());
                 entry(zip, "device.json", device.toString(2));
-                for (String file : new String[]{"runtime.log", "last-startup-error.txt", "shared-storage-status.json"})
+                for (String file : new String[]{"runtime.log", "last-startup-error.txt", "shared-storage-status.json",
+                        "native-bootstrap-stage.txt", "native-bootstrap-progress.log",
+                        "native-executor-status.json", "native-bootstrap-crash.txt",
+                        "native-bootstrap-stderr.log", "native-runtime-prune.log", "native-python-tree-diff.txt",
+                        "native-quiescence-progress.log"})
                     collect(zip, context.getFilesDir().toPath().resolve(file), file, notes);
                 try {
                     Path state = CodexStoragePaths.guestHome(context).resolve(".local/state");

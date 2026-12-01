@@ -7,9 +7,13 @@ import android.system.Os
 /** Codex host adapter. The upstream MCP bridge protocol is unchanged. */
 object PhoneGuest {
     data class Endpoint(val abstractName: String?, val tcpPort: Int?, val token: String)
-    private fun target(root: File) = File(File("/data/user/${android.os.Process.myUid() / 100000}/com.ai.codex/files/codex-tools").canonicalFile, "phone-bridge.json")
-    fun writeConfig(root: File, endpoint: Endpoint) {
-        val f = target(root)
+    /** `files` is the application-owned private root; codex-tools is its child.
+     * The guest root may be a symlink into an installation stage, so never derive
+     * this path from root.parentFile or spell the upstream package id. */
+    private fun target(files: File): File =
+        File(File(files, "codex-tools").canonicalFile, "phone-bridge.json")
+    fun writeConfig(files: File, endpoint: Endpoint) {
+        val f = target(files)
         check(!java.nio.file.Files.isSymbolicLink(f.toPath()))
         check(f.parentFile!!.mkdirs() || f.parentFile!!.isDirectory)
         Os.chmod(f.parent, 448)
@@ -22,5 +26,5 @@ object PhoneGuest {
             atomic.finishWrite(stream)
         } catch (e: Exception) { atomic.failWrite(stream); throw e }
     }
-    fun clearConfig(root: File) { target(root).delete() }
+    fun clearConfig(files: File) { target(files).delete() }
 }

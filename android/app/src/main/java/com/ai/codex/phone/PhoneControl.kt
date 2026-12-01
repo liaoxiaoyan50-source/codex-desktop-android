@@ -450,7 +450,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         sessions.beginCallerLaunch()
         this.rootfs = rootfs
         if (safe) {
-            PhoneGuest.clearConfig(rootfs)
+            PhoneGuest.clearConfig(app.filesDir)
             if (isEnabled()) log("[dsh-app] phone control stays off in safe mode")
             emitStatus()
             return false
@@ -459,7 +459,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             tasks.clearStop()
             skillLifecycle.launched()
             val ep = bridge.start(withTcp = prefs.getBoolean(K_TCP_FALLBACK, false))
-            PhoneGuest.writeConfig(rootfs, ep)
+            PhoneGuest.writeConfig(app.filesDir, ep)
             refreshScreenOff()
             emitStatus()
             true
@@ -502,7 +502,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         displaySelection.clear()
         PhoneRegistry.overlayGate?.clearStatus { /* Stale displayed status only. */ }
         core.worker.retire()
-        rootfs?.let { PhoneGuest.clearConfig(it) }
+        PhoneGuest.clearConfig(app.filesDir)
         refreshScreenOff()
     }
 

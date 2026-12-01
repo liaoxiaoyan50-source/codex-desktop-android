@@ -91,11 +91,32 @@ final class PythonRuntime {
         trace.at(AdmissionTrace.Stage.PYTHON_TREE);
         walk(root, root, actual, trace, ownerUid);
         if (!actual.equals(expected)) {
-            String unexpected = actual.stream().filter(path -> !expected.contains(path)).sorted().findFirst().orElse(null);
-            String missing = expected.stream().filter(path -> !actual.contains(path)).sorted().findFirst().orElse(null);
-            trace.subject(unexpected != null ? "unexpected:" + unexpected : "missing:" + missing);
+            // Keep the Android API surface to java.util collections; Stream.toList
+            // and Files.writeString are newer than this app's minimum API.
+            java.util.List<String> unexpected = new java.util.ArrayList<>();
+            for (String path : actual) if (!expected.contains(path)) unexpected.add(path);
+            java.util.List<String> missing = new java.util.ArrayList<>();
+            for (String path : expected) if (!actual.contains(path)) missing.add(path);
+            java.util.Collections.sort(unexpected);
+            java.util.Collections.sort(missing);
+            String first = !unexpected.isEmpty() ? "unexpected:" + unexpected.get(0) : "missing:" + missing.get(0);
+            trace.subject(first);
             trace.fact("expected", expected.size()); trace.fact("observed", actual.size());
-            throw new SecurityException("Unexpected or missing staged Python file");
+            // The generic exception text is all that reaches logcat here; keep a
+            // bounded inventory diff in private storage for the next log export.
+            try {
+                StringBuilder report = new StringBuilder()
+                        .append("stage=python_tree\nexpected=").append(expected.size())
+                        .append("\nobserved=").append(actual.size())
+                        .append("\nunexpected=").append(unexpected.size())
+                        .append("\nmissing=").append(missing.size()).append('\n');
+                for (int i = 0; i < Math.min(50, unexpected.size()); ++i) report.append("unexpected\t").append(unexpected.get(i)).append('\n');
+                for (int i = 0; i < Math.min(50, missing.size()); ++i) report.append("missing\t").append(missing.get(i)).append('\n');
+                java.nio.file.Files.write(new File(context.getFilesDir(), "native-python-tree-diff.txt").toPath(),
+                        report.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) { }
+            throw new SecurityException("Unexpected or missing staged Python file: " + first
+                    + " (expected=" + expected.size() + ", observed=" + actual.size() + ")");
         }
     }
     private static File descendant(File root, String relative, Set<String> paths) throws Exception {

@@ -367,6 +367,13 @@ SOURCE_SYNCED_ASSETS = (
     ("codex-executor/codex_native_bootstrap.py",
      ROOT / "tools" / "executor" / "shizuku-service" / "transport" / "src" / "main"
      / "assets" / "codex-executor" / "codex_native_bootstrap.py"),
+    # The recovered APK carries the upstream bootstrap whose report() writes
+    # lifecycle frames to fd 2. In the application launch fd 2 is the private
+    # report pipe, so any diagnostic print corrupts the protocol. Ship the
+    # reviewed copy that duplicates the pipe and redirects stderr.
+    ("codex-executor/codex_shizuku_bootstrap.py",
+     ROOT / "tools" / "executor" / "shizuku-service" / "transport" / "src" / "main"
+     / "assets" / "codex-executor" / "codex_shizuku_bootstrap.py"),
     ("codex-executor/tools/executor/native_session_recovery.py",
      ROOT / "tools" / "executor" / "native_session_recovery.py"),
 )

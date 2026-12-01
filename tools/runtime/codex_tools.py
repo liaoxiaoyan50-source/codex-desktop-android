@@ -46,7 +46,7 @@ class Installation:
         if config.get("schema") != "codex.local-tools.v1" or config.get("uid") != os.getuid() or os.getuid() == 0:
             raise ValueError("Local tools require the ordinary Codex UID")
         self.files = Path(config["filesDir"]).resolve(strict=True)
-        if not re.fullmatch(r"/data/(?:data|user/[0-9]+)/com\.ai\.codex/files", str(self.files)):
+        if not re.fullmatch(r"/data/(?:data|user/[0-9]+)/com\.ai\.codex(?:\.[a-z0-9_]+)*/files", str(self.files)):
             raise ValueError("Unexpected application files directory")
         if self.files.stat().st_uid != os.getuid():
             raise ValueError("Application files owner differs")
@@ -88,8 +88,9 @@ class Installation:
         return str(self.guest / value.lstrip("/"))
 
     def aliases(self):
-        candidates = [self.files, Path("/data/data/com.ai.codex/files"),
-                      Path("/data/user") / str(os.getuid() // 100000) / "com.ai.codex/files"]
+        package = self.files.parent.name
+        candidates = [self.files, Path("/data/data") / package / "files",
+                      Path("/data/user") / str(os.getuid() // 100000) / package / "files"]
         result = []
         for path in candidates:
             if path not in result and path.exists() and os.path.samefile(path, self.files):

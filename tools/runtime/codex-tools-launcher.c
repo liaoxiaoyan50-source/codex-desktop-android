@@ -33,10 +33,21 @@ int main(int argc, char **argv) {
     *slash = '\0';
     int size = snprintf(python, sizeof python, "%s/libcodex_python_cli.so", executable);
     if (size < 0 || (size_t)size >= sizeof python) return 71;
-    /* Android's per-user UID range is 100000; package identity is fixed by APK. */
-    size = snprintf(script, sizeof script,
-        "/data/user/%u/com.ai.codex/files/codex-tools/codex_tools.py", (unsigned)getuid() / 100000);
-    if (size < 0 || (size_t)size >= sizeof script) return 71;
+    /* Android's per-user UID range is 100000. The co-installed build uses a
+     * distinct package id, so resolve the script beside the actual installed
+     * package rather than assuming the upstream name. Both candidates are
+     * same-UID application-private paths. */
+    unsigned user = (unsigned)getuid() / 100000;
+    static const char *packages[] = {"com.ai.codex.dev", "com.ai.codex"};
+    script[0] = '\0';
+    for (size_t i = 0; i < sizeof packages / sizeof packages[0]; ++i) {
+        size = snprintf(script, sizeof script,
+            "/data/user/%u/%s/files/codex-tools/codex_tools.py", user, packages[i]);
+        if (size < 0 || (size_t)size >= sizeof script) return 71;
+        if (access(script, R_OK) == 0) break;
+        script[0] = '\0';
+    }
+    if (!script[0]) return 71;
     char **arguments = calloc((size_t)argc + 6, sizeof *arguments);
     if (!arguments) return 71;
     int next = 0;

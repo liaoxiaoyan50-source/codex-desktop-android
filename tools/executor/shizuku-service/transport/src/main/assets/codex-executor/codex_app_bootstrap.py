@@ -92,8 +92,7 @@ def main(arguments):
         # bare exit status with no cause at all, so record the traceback first.
         try:
             import traceback
-            from pathlib import Path as _Path
-            note = _Path("/data/user/0") / native.DEFAULT_PACKAGE / "files" / "native-bootstrap-crash.txt"
+            note = native.DATA / "files" / "native-bootstrap-crash.txt"
             note.write_text(traceback.format_exc(limit=40), encoding="utf-8", errors="replace")
         except BaseException:
             pass

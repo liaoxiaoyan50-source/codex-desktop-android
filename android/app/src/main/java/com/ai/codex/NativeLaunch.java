@@ -4,6 +4,7 @@ import android.content.Context;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
+import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.File;
@@ -12,6 +13,8 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 
 /** App-owned paths and signed Python data. This class never executes a command. */
@@ -63,7 +66,15 @@ final class NativeLaunch {
         }
         byte[] inventory = asset(context, runtime.getString("manifestAsset"), 2097152);
         requireHash(inventory, runtime.getString("manifestSha256"));
-        installRuntime(context, new JSONObject(new String(inventory, StandardCharsets.UTF_8)), uid);
+        JSONObject manifest = new JSONObject(new String(inventory, StandardCharsets.UTF_8));
+        installRuntime(context, manifest, uid);
+        // An earlier build may have left bytecode caches or obsolete aliases in
+        // this tree. Admission demands an exact signed inventory, so prune only
+        // entries that are not part of the current manifest. Everything is
+        // app-owned and under a canonical private root; links are removed, never
+        // followed. A failure is left to the verifier to report precisely.
+        try { pruneRuntime(new File(pythonRoot), manifest, uid); }
+        catch (Exception error) { Log.w("Codex", "Cannot prune stale native Python files", error); }
         if (controllerHome == null || !controllerHome.startsWith("/") || controllerHome.contains("..")
                 || controllerHome.equals("/") || controllerHome.startsWith(data.getPath() + "/")) {
             throw new SecurityException("Invalid controller HOME");
@@ -112,6 +123,54 @@ final class NativeLaunch {
             Os.rename(temporary.getPath(), alias.getPath());
         }
     }
+    /** Delete only files that are absent from the signed Python inventory. */
+    private static void pruneRuntime(File root, JSONObject manifest, int uid) throws Exception {
+        Set<String> expected = new HashSet<>();
+        JSONArray files = manifest.getJSONArray("dataFiles");
+        for (int i = 0; i < files.length(); ++i) expected.add(files.getJSONObject(i).getString("path"));
+        JSONArray aliases = manifest.getJSONArray("runtimeAliases");
+        for (int i = 0; i < aliases.length(); ++i) expected.add(aliases.getJSONObject(i).getString("path"));
+        java.util.List<String> removed = new java.util.ArrayList<>();
+        pruneDirectory(root, root, expected, uid, removed);
+        if (!removed.isEmpty()) {
+            StringBuilder report = new StringBuilder("Removed entries absent from the signed Python inventory:\n");
+            for (int i = 0; i < Math.min(200, removed.size()); ++i) report.append(removed.get(i)).append('\n');
+            if (removed.size() > 200) report.append("[truncated]\n");
+            try {
+                java.nio.file.Files.write(new File(root.getParentFile().getParentFile(), "native-runtime-prune.log").toPath(),
+                        report.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private static boolean pruneDirectory(File root, File directory, Set<String> expected, int uid,
+            java.util.List<String> removed) throws Exception {
+        File[] children = directory.listFiles();
+        if (children == null) return false;
+        boolean empty = true;
+        for (File child : children) {
+            String relative = root.toPath().relativize(child.toPath()).toString().replace(File.separatorChar, '/');
+            StructStat stat = Os.lstat(child.getPath());
+            if (OsConstants.S_ISDIR(stat.st_mode)) {
+                if (pruneDirectory(root, child, expected, uid, removed)) {
+                    if (!expected.contains(relative)) {
+                        java.nio.file.Files.delete(child.toPath());
+                        removed.add("dir	" + relative);
+                        continue;
+                    }
+                }
+                empty = false;
+            } else if (!expected.contains(relative)) {
+                // Deleting a symlink removes the link itself, never its target.
+                java.nio.file.Files.delete(child.toPath());
+                removed.add("file	" + relative);
+            } else {
+                empty = false;
+            }
+        }
+        return empty;
+    }
+
     private static String boundedPath(String path) { return path.length() <= 512 ? path : path.substring(0, 512) + "[truncated]"; }
     private boolean exactPath(File file) throws Exception {
         return applicationLaunch ? dataPaths.isCanonicalExact(file) : dataPaths.isExact(file);
