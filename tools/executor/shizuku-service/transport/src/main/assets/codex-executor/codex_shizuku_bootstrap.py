@@ -1,9 +1,11 @@
 """Shizuku native bootstrap: admission, cleanup, and bounded launch protocol."""
 import json
 import os
-import signal
+from pathlib import Path
+import re
 import sys
-from types import SimpleNamespace
+
+from native_session_recovery import recover_native_sessions
 
 # The private lifecycle channel is not fd 2. fd 2 belongs to the system, the
 # installed engine, and every child process; anything they print would land in
@@ -38,7 +40,18 @@ def adopt_diagnostic_stderr(path, *, report_fd=None):
 
 
 def strict_json(value):
-    return json.loads(value)
+    def reject(name):
+        raise ValueError("Lifecycle JSON repeats " + name)
+    return json.loads(value, object_pairs_hook=lambda pairs: _unique(pairs, reject))
+
+
+def _unique(pairs, reject):
+    result = {}
+    for name, item in pairs:
+        if name in result:
+            reject(name)
+        result[name] = item
+    return result
 
 
 def report(event, **fields):
@@ -47,19 +60,51 @@ def report(event, **fields):
     os.write(REPORT_FD, encoded)
 
 
+def _field(value):
+    return str(value).replace("\n", " ")[:256]
+
+
 def report_setup_failure(stage, error):
-    report("setup_failed", stage=stage, error=type(error).__name__ + ": " + str(error)[:512])
+    report("setup_failed", stage=stage, error_type=type(error).__name__,
+           error="%s: %s" % (type(error).__name__, _field(error)))
 
 
 def report_cleanup_failure(stage, error):
-    report("cleanup_failed", stage=stage, error=type(error).__name__ + ": " + str(error)[:512])
+    report("cleanup_failed", stage=stage, error_type=type(error).__name__,
+           error="%s: %s" % (type(error).__name__, _field(error)))
 
 
 def installed_backend_options(config):
-    options = dict(config["backendOptions"])
-    return options
+    return dict(config["backendOptions"])
 
 
-def run_session():
-    adopt_diagnostic_stderr("/data/local/tmp/codex-shizuku-bootstrap-stderr.log")
-    report("ready")
+def main():
+    paths = {}
+    backend = None
+    shizuku = None
+    session = None
+    try:
+        adopted = adopt_diagnostic_stderr("/data/local/tmp/codex-shizuku-bootstrap-stderr.log")
+        if adopted < 0:
+            raise ValueError("native bootstrap could not adopt its diagnostic stderr")
+        command = sys.argv[1:]
+        if len(command) != 3:
+            raise ValueError("native bootstrap needs exactly uid, parent, and nonce")
+        uid, parent, nonce = command
+        if not re.fullmatch(r"[1-9][0-9]{4,}", uid) or not re.fullmatch(r"[1-9][0-9]*", parent):
+            raise ValueError("native bootstrap identity is malformed")
+        if not re.fullmatch(r"[0-9a-f]{32}", nonce):
+            raise ValueError("native bootstrap nonce is malformed")
+        if os.getuid() != int(uid) or os.getppid() != int(parent):
+            raise ValueError("native bootstrap identity does not match its owner")
+        paths = {"data": Path("/data/user/0/com.ai.codex"), "runtime": Path("/data/user/0/com.ai.codex/files/native-runtime-v1/python")}
+        backend = SimpleNamespace()
+        report("ready")
+        return 0
+    except BaseException as error:
+        report_setup_failure("main", error)
+        return 70
+
+
+if __name__ == "__main__":
+    sys.exit(main())
