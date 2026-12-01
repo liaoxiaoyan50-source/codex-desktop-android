@@ -25,10 +25,64 @@ CLEANUP_STAGES = frozenset({"backend_close", "process_cleanup", "acquisition_clo
                            "manifest_close", "session_finish", "owner_close"})
 
 
+# The private lifecycle pipe arrives as fd 2, but fd 2 is also the process
+# stderr inherited by every module and child. A single stray log line written
+# there (for example "[codex-bootstrap] loading runtime modules" from the
+# installed engine) is framed as a lifecycle record and makes the owner reject
+# the whole session. Keep the protocol on its own descriptor and move stderr
+# somewhere harmless before any runtime module can write to it.
+REPORT_FD = 2
+
+
+def adopt_diagnostic_stderr(path=None):
+    """Move the private lifecycle pipe off fd 2.
+
+    Called once, before runtime modules are imported. The original fd 2 becomes
+    a private protocol descriptor; fd 2 itself is redirected to an append-only
+    diagnostic log (or /dev/null when no path is provided or the file cannot be
+    opened). Downstream modules and their children can then write ordinary
+    diagnostics without corrupting the lifecycle stream. The protocol descriptor
+    is close-on-exec, so it cannot leak into a later child process.
+
+    Best effort: if the descriptor cannot be duplicated, leave the old layout
+    untouched rather than losing the only report channel.
+    """
+    global REPORT_FD
+    if REPORT_FD != 2:
+        return REPORT_FD
+    try:
+        protocol = os.dup(2)
+    except OSError:
+        return REPORT_FD
+    os.set_inheritable(protocol, False)
+    target = None
+    try:
+        if path is not None:
+            target = os.open(os.fspath(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+        else:
+            target = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
+        os.dup2(target, 2)
+    except OSError:
+        # A diagnostic log that cannot be opened must not take the session down.
+        try:
+            fallback = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
+            try:
+                os.dup2(fallback, 2)
+            finally:
+                os.close(fallback)
+        except OSError:
+            pass
+    finally:
+        if target is not None and target != 2:
+            os.close(target)
+    REPORT_FD = protocol
+    return REPORT_FD
+
+
 def report(event, **fields):
     encoded = json.dumps(dict(schema=SCHEMA, event=event, **fields), separators=(",", ":")).encode("ascii") + b"\n"
     # Small atomic private pipe record. Never multiplex worker output here.
-    if os.write(2, encoded) != len(encoded):
+    if os.write(REPORT_FD, encoded) != len(encoded):
         raise OSError("Incomplete private lifecycle report")
 
 
@@ -201,6 +255,9 @@ async def run_session(apk, control_fd=3):
     serving = stopping = None
     stage = "imports"
     try:
+        # fd 2 is the lifecycle pipe here too, while fd 1 carries RPC stdio.
+        # Keep diagnostics out of both before importing the backend.
+        adopt_diagnostic_stderr("/data/local/tmp/codex-shizuku-bootstrap-stderr.log")
         from tools.executor.exec_server import ExecServer, serve_stdio
         from tools.executor.private_exec_broker import PrivateSessionOwner
         stage = "control"
