@@ -39,9 +39,9 @@ env:
 
 jobs:
   build:
-    name: Recover payload, rename package, build debug APK
+    name: Build self-contained co-installed full-environment APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -67,7 +67,7 @@ jobs:
           python3 -B -m unittest discover -s tools/ci -p 'test_proot_launch_environment.py' -v
           python3 -B -m unittest discover -s tools/ci -p 'test_chroot_backend.py' -v
 
-      - name: Build the co-installed debug APK
+      - name: Build the self-contained full-environment APK
         env:
           PACKAGE_ID: ${{ inputs.package_id }}
         run: python3 -B tools/ci/coinstalled-build.py build
@@ -79,7 +79,7 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: coinstalled-debug-apk
+          name: coinstalled-full-environment-apk
           path: |
             work/coinstall/out/*.apk
             work/coinstall/out/report.json
