@@ -17,9 +17,17 @@ if (configuredKey) {
         keyAlias entryAlias
         keyPassword entrySecret
     }
-    tasks.matching { it.name == 'validateSigningDebug' }.configureEach {
-        doFirst {
-            if (!new File(configuredKey).isFile()) {
+
+}
+
+// This task is the single signing-identity check for both debug validations and
+// explicit release builds. Gradle 9 no longer guarantees that the old debug-only
+// validation task runs before every release packaging path.
+tasks.register('validateCodexSigningIdentity') {
+    doFirst {
+        if (configuredKey) {
+            def keyFile = new File(configuredKey)
+            if (!keyFile.isFile()) {
                 throw new GradleException('The explicitly selected Codex signing keystore does not exist.')
             }
             if (expectedFingerprint) {
@@ -27,7 +35,7 @@ if (configuredKey) {
                 if (!(expected ==~ /[0-9a-f]{64}/)) {
                     throw new GradleException('CODEX_SIGNING_CERT_SHA256 must be a SHA-256 certificate fingerprint.')
                 }
-                def keyStore = java.security.KeyStore.getInstance(new File(configuredKey), storeSecret.toCharArray())
+                def keyStore = java.security.KeyStore.getInstance(keyFile, storeSecret.toCharArray())
                 def certificate = keyStore.getCertificate(entryAlias)
                 def fingerprint = certificate == null ? null : java.security.MessageDigest.getInstance('SHA-256')
                     .digest(certificate.encoded).encodeHex().toString()
@@ -37,4 +45,8 @@ if (configuredKey) {
             }
         }
     }
+}
+
+tasks.matching { it.name == 'validateSigningDebug' }.configureEach {
+    dependsOn 'validateCodexSigningIdentity'
 }
