@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * origins cross into the network through a one-launch bearer token. It is not
  * a general proxy and never binds a public interface.
  */
-final class CodexNetworkProxy implements AutoCloseable {
+public final class CodexNetworkProxy implements AutoCloseable {
     interface Connector { Socket connect(String host, int port) throws Exception; }
     private static final int MAX_REQUEST = 8192;
     private static final int MAX_CONNECTIONS = 32;
@@ -52,7 +52,7 @@ final class CodexNetworkProxy implements AutoCloseable {
         this.connector = connector;
     }
 
-    static CodexNetworkProxy start() throws Exception {
+    public static CodexNetworkProxy start() throws Exception {
         return listen((host, port) -> {
             Socket socket = new Socket();
             socket.connect(new InetSocketAddress(host, port), 10_000);
@@ -77,9 +77,9 @@ final class CodexNetworkProxy implements AutoCloseable {
         return proxy;
     }
 
-    int port() { return server.getLocalPort(); }
-    String token() { return token; }
-    String proxyUrl() { return "http://codex:" + token + "@127.0.0.1:" + port(); }
+    public int port() { return server.getLocalPort(); }
+    public String token() { return token; }
+    public String proxyUrl() { return "http://codex:" + token + "@127.0.0.1:" + port(); }
 
     private static String newToken() {
         byte[] bytes = new byte[32];
