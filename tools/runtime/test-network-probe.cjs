@@ -133,10 +133,10 @@ test('proxy authentication answers only the exact loopback proxy challenge', asy
   let prevented = 0;
   let called;
   const event = { preventDefault() { prevented++; } };
-  listeners.login(event, {}, { isRequest: true }, { isProxy: false, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
+  listeners.login(event, {}, {}, { isProxy: false, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
   assert.equal(prevented, 0);
   assert.equal(called, undefined);
-  listeners.login(event, {}, { isRequest: true }, { isProxy: true, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
+  listeners.login(event, {}, {}, { isProxy: true, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
   assert.equal(prevented, 1);
   assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
 });

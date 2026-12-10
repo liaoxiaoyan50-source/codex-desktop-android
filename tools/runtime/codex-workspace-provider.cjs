@@ -342,9 +342,8 @@ function installProxyAuthentication(electron, env = process.env) {
   const installed = Symbol.for('codex.proxyAuthentication.v1');
   if (electron.app[installed]) return true;
   electron.app[installed] = true;
-  electron.app.on('login', (event, _webContents, details, authInfo, callback) => {
-    if (!authInfo?.isProxy || !details?.isRequest ||
-        endpoint !== authInfo.host + ':' + authInfo.port) return;
+  electron.app.on('login', (event, _webContents, _details, authInfo, callback) => {
+    if (!authInfo?.isProxy || endpoint !== authInfo.host + ':' + authInfo.port) return;
     event.preventDefault();
     callback('codex', token);
   });

@@ -90,7 +90,10 @@ if [[ -n "${CODEX_NETWORK_PROXY:-}" ]]; then
         exit 125
     fi
     proxy_args+=(--proxy-server="http://${CODEX_NETWORK_PROXY}")
-    export HTTPS_PROXY="http://${CODEX_NETWORK_PROXY}" HTTP_PROXY="http://${CODEX_NETWORK_PROXY}"
+    # Native CLI/git/Rust requests bypass Electron's login event and therefore
+    # need Basic credentials in the conventional environment variables.
+    proxy_env="http://codex:${CODEX_NETWORK_PROXY_TOKEN}@${CODEX_NETWORK_PROXY}"
+    export HTTPS_PROXY="$proxy_env" HTTP_PROXY="$proxy_env"
     export NO_PROXY="127.0.0.1,localhost"
 fi
 "$client_launcher" "${client_compat_args[@]}" "${CODEX_GRAPHICS_CLIENT_ARGS[@]}" "${proxy_args[@]}" --lang="${CODEX_LANGUAGE:-zh-CN}" --ozone-platform=x11 --force-device-scale-factor="${CODEX_SCALE:-1.5}" --start-maximized --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CODEX_CDP_PORT" &

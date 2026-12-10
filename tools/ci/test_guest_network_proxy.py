@@ -16,7 +16,7 @@ class GuestNetworkProxyTest(unittest.TestCase):
         # path. A missing proxy is a visible failure, not an implicit fallback.
         self.assertIn('CODEX_NETWORK_PROXY', self.session)
         self.assertIn('--proxy-server="http://${CODEX_NETWORK_PROXY}"', self.session)
-        self.assertIn('HTTPS_PROXY="http://${CODEX_NETWORK_PROXY}"', self.session)
+        self.assertIn('proxy_env="http://codex:${CODEX_NETWORK_PROXY_TOKEN}@${CODEX_NETWORK_PROXY}"', self.session)
         self.assertIn('NO_PROXY', self.session)
         self.assertIn('127.0.0.1', self.session)
         # PRoot remains a supported no-root fallback: absence of the proxy must
