@@ -307,6 +307,20 @@ class BuildTypeTest(unittest.TestCase):
             if "assembleDebug" in line:
                 self.assertIn(":shizukuTransport:", line, line.strip())
 
+    def test_coinstalled_build_embeds_the_complete_environment(self):
+        # The test artifact must be self-contained. Rootfs bytes are embedded
+        # once; desktop and GNU payloads are recovered from that same image.
+        self.assertIn("-PcodexEmbedPhoneImage=true", self.builder)
+        self.assertIn("-PcodexPayloadsFromPhoneImage=true", self.builder)
+        self.assertIn("codexDesktopClientAssets", self.builder)
+        self.assertIn("codexGnuEngineAssets", self.builder)
+        self.assertIn("payload-descriptors", self.builder)
+        self.assertIn("APK does not embed the complete environment archive", self.builder)
+        self.assertIn("Desktop payload is duplicated outside the embedded image", self.builder)
+        self.assertIn("GNU payload is duplicated outside the embedded image", self.builder)
+        self.assertIn('report["completeEnvironment"] = True', self.builder)
+        self.assertNotIn("-PcodexEmbedPhoneImage=false", self.builder)
+
 
 class SiblingProcessVisibilityTest(unittest.TestCase):
     """Android hides same-UID siblings, so the executor cannot pin their identity.
@@ -495,6 +509,63 @@ class AppTransportSourceBuildTest(unittest.TestCase):
         self.assertIn("hashlib.sha256(archive.read(member)).hexdigest()", self.builder)
         # verify() refuses to publish an APK whose library disagrees with it.
         self.assertIn("does not match the deployment inventory", self.builder)
+
+
+class FullEnvironmentExtractionTest(unittest.TestCase):
+    """A full APK must embed one image, not duplicate its payload files."""
+
+    def test_extract_payload_stages_image_and_descriptors_only(self):
+        import importlib.util
+        import zipfile
+
+        spec = importlib.util.spec_from_file_location(
+            "coinstalled_build_full", ROOT / "tools/ci/coinstalled-build.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        payload = {name: b"x" for name in module.RUNTIME_LIBS}
+        payload.update({name: b"x" for name in module.TRANSPORT_LIBS})
+        deployment_name = "codex-executor-deployment.json"
+        deployment = {"nativeLibraries": {}, "pythonRuntime": {"path": ""}}
+        release = {
+            "format": "codex.phone-image.v1",
+            "archive": "codex-phone-rootfs.tar.gz",
+            "accountIncluded": False,
+            "keyringIncluded": False,
+            "spec": {"compressedBytes": 1, "sha256": "00" * 32},
+            "clientPayload": {},
+            "enginePayload": {},
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary = Path(temporary)
+            original = (module.PAYLOAD, module.WORK)
+            module.PAYLOAD = temporary / "payload"
+            module.WORK = temporary / "work"
+            try:
+                archive_path = temporary / "full.apk"
+                with zipfile.ZipFile(archive_path, "w") as archive:
+                    for name, value in payload.items():
+                        archive.writestr("lib/arm64-v8a/" + name, value)
+                    archive.writestr("lib/arm64-v8a/libXlorie.so", b"x")
+                    archive.writestr("assets/" + deployment_name, json.dumps(deployment))
+                    archive.writestr("assets/codex-executor-manifest.json", "[]")
+                    archive.writestr("assets/codex-executor-qualification.json", "{}")
+                    archive.writestr("assets/codex-executor-evidence.json", "{}")
+                    archive.writestr("assets/phone-runtime/release.json", json.dumps(release))
+                    archive.writestr("assets/phone-runtime/inventory.json", "{}")
+                    archive.writestr("assets/phone-runtime/codex-phone-rootfs.tgz", b"rootfs")
+                    archive.writestr("assets/desktop-client/manifest.json", "{}")
+                    archive.writestr("assets/desktop-client/client.tgz", b"desktop")
+                    archive.writestr("assets/gnu-engine/manifest.json", "{}")
+                    archive.writestr("assets/gnu-engine/codex-native", b"native")
+                module.extract_payload(archive_path)
+                staged = module.PAYLOAD
+                self.assertTrue((staged / "phone-image/phone-runtime/codex-phone-rootfs.tar.gz").is_file())
+                self.assertTrue((staged / "payload-descriptors/desktop-client/manifest.json").is_file())
+                self.assertTrue((staged / "payload-descriptors/gnu-engine/manifest.json").is_file())
+                self.assertFalse((staged / "executor-assets/desktop-client/client.tgz").exists())
+                self.assertFalse((staged / "executor-assets/gnu-engine/codex-native").exists())
+            finally:
+                module.PAYLOAD, module.WORK = original
 
 
 if __name__ == "__main__":
