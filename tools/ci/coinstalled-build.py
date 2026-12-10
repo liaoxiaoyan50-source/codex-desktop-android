@@ -645,6 +645,7 @@ def build():
         f"-PcodexTransportJni={PAYLOAD / 'transport-jni'}",
         f"-PcodexExecutorAssets={state_payload['executorAssets']}",
         "-PcodexRequireExecutor=true",
+        "-PcodexAllowDebugReleaseSigning=true",
         # Ship the image *metadata* but not the 1.3 GB archive: the app then
         # reads codex-phone-rootfs.tar.gz from Download and verifies it against
         # these hashes (EnvironmentPackageSource). This keeps the test APK small
