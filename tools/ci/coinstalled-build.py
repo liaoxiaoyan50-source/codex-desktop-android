@@ -130,7 +130,11 @@ def extract_payload(apk: Path):
         image = PAYLOAD / "phone-image" / "phone-runtime"
         image.mkdir(parents=True, exist_ok=True)
         image_members = 0
-        skip = ("assets/phone-runtime/", "assets/desktop-client/", "assets/gnu-engine/")
+        # desktop-client/client.tgz and gnu-engine binaries are read out of the
+        # same embedded image at install time. Only their manifests are staged
+        # as separate descriptors; the payload bytes must not be duplicated.
+        descriptors = PAYLOAD / "payload-descriptors"
+        descriptors.mkdir(parents=True, exist_ok=True)
         for name in names:
             if not name.startswith("assets/") or name.endswith("/"):
                 continue
@@ -145,7 +149,14 @@ def extract_payload(apk: Path):
                 target.write_bytes(archive.read(name))
                 image_members += 1
                 continue
-            if name.startswith(skip):
+            if name in ("assets/desktop-client/manifest.json",
+                        "assets/gnu-engine/manifest.json"):
+                relative = name[len("assets/"):]
+                target = descriptors / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.read(name))
+                continue
+            if name.startswith("assets/desktop-client/") or name.startswith("assets/gnu-engine/"):
                 continue
             relative = name[len("assets/"):]
             target = PAYLOAD / "executor-assets" / relative
@@ -646,12 +657,13 @@ def build():
         f"-PcodexExecutorAssets={state_payload['executorAssets']}",
         "-PcodexRequireExecutor=true",
         "-PcodexAllowDebugReleaseSigning=true",
-        # Ship the image *metadata* but not the 1.3 GB archive: the app then
-        # reads codex-phone-rootfs.tar.gz from Download and verifies it against
-        # these hashes (EnvironmentPackageSource). This keeps the test APK small
-        # enough to download, and lets an existing local archive be reused.
+        # Ship the complete image and recover the desktop/GNU payloads from it
+        # at install time. The build remains a single self-contained artifact.
         f"-PcodexPhoneImageAssets={PAYLOAD / 'phone-image'}",
-        "-PcodexEmbedPhoneImage=false",
+        "-PcodexEmbedPhoneImage=true",
+        "-PcodexPayloadsFromPhoneImage=true",
+        f"-PcodexDesktopClientAssets={PAYLOAD / 'payload-descriptors'}",
+        f"-PcodexGnuEngineAssets={PAYLOAD / 'payload-descriptors'}",
         # Deliberately do NOT override codexDebugJni: the :lorie and :app
         # debug source sets must keep their default jniLibs locations, otherwise
         # Gradle skips the CMake output and libXlorie.so is never packaged.
@@ -751,6 +763,55 @@ def verify():
         report["visibilityFixMarkers"] = ["SiblingProcessVisibility", "CodexApplication",
                                          "makeSiblingVisible"]
         report["dexCount"] = sum(1 for n in names if n.endswith(".dex"))
+        # A full build must carry the one embedded image that supplies the
+        # first-install environment and both matching update payloads.
+        embedded = "assets/phone-runtime/codex-phone-rootfs.tgz"
+        if embedded not in names:
+            raise SystemExit("APK does not embed the complete environment archive")
+        entry = archive.getinfo(embedded)
+        if entry.compress_type != zipfile.ZIP_STORED:
+            raise SystemExit("Embedded environment archive was recompressed")
+        release = json.loads(archive.read("assets/phone-runtime/release.json"))
+        desktop = json.loads(archive.read("assets/desktop-client/manifest.json"))
+        engine = json.loads(archive.read("assets/gnu-engine/manifest.json"))
+        archive_sha256 = hashlib.sha256()
+        with archive.open(embedded) as stream:
+            while True:
+                chunk = stream.read(1 << 20)
+                if not chunk:
+                    break
+                archive_sha256.update(chunk)
+        spec = release.get("spec", {})
+        if (release.get("format") != "codex.phone-image.v1"
+                or release.get("archive") != "codex-phone-rootfs.tar.gz"
+                or release.get("accountIncluded") is not False
+                or release.get("keyringIncluded") is not False
+                or release.get("clientPayload") != desktop
+                or release.get("enginePayload") != engine
+                or entry.file_size != spec.get("compressedBytes")
+                or archive_sha256.hexdigest() != spec.get("sha256")):
+            raise SystemExit("Embedded environment differs from its signed descriptor")
+        if "assets/desktop-client/client.tgz" in names:
+            raise SystemExit("Desktop payload is duplicated outside the embedded image")
+        for row in engine.get("files", []):
+            if "assets/gnu-engine/" + row.get("name", "") in names:
+                raise SystemExit("GNU payload is duplicated outside the embedded image")
+        report["completeEnvironment"] = True
+        report["environmentArchive"] = {
+            "asset": "assets/phone-runtime/codex-phone-rootfs.tgz",
+            "bytes": entry.file_size,
+            "sha256": archive_sha256.hexdigest(),
+        }
+        report["desktopPayload"] = {
+            "schema": desktop.get("schema"),
+            "version": desktop.get("version"),
+            "target": desktop.get("target"),
+        }
+        report["gnuEnginePayload"] = {
+            "schema": engine.get("schema"),
+            "version": engine.get("version"),
+            "sourceBase": engine.get("sourceBase"),
+        }
 
     # The merged manifest is the authority for the installed package id.
     aapt2 = sdk / "build-tools" / BUILD_TOOLS / "aapt2"
