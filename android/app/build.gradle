@@ -1,5 +1,6 @@
 apply plugin: 'com.android.application'
 apply from: '../../tools/recovery/android-signing.gradle'
+apply from: '../../tools/recovery/release-signing-guard.gradle'
 android {
     namespace 'com.ai.codex'
     compileSdk 37
