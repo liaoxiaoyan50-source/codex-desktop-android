@@ -66,8 +66,14 @@ class BundleTests(unittest.TestCase):
         self.assertFalse(context["clientHost"]["androidRoot"])
         session = files["payload/usr/local/bin/codex-session"]
         self.assertIn(b"/usr/local/lib/codex/codex_agent_context.py", session)
-        self.assertLess(session.index(b"codex_agent_context.py"), session.index(b'chatgpt "${client_compat_args[@]}"'))
+        # The context generator must still run before whichever client
+        # launcher invocation the session currently uses. The launcher gained
+        # optional proxy arguments, so match its invocation structurally rather
+        # than pinning one exact historical argument list.
+        launcher = session.index(b'"$client_launcher"')
+        self.assertLess(session.index(b"codex_agent_context.py"), launcher)
         self.assertIn(b"--clear-global-instructions-once", session)
+        self.assertIn(b'--proxy-server="${CODEX_NETWORK_PROXY}"', session)
         self.assertIn("payload/usr/local/lib/codex/codex_agent_context.py", files)
         self.assertNotIn("payload/home/codex/.codex/AGENTS.md", files)
 

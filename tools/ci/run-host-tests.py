@@ -30,6 +30,7 @@ SUITES = (
     "tools/install/test_official_client_package.py",
     "tools/install/test_install_official_client.py",
     "tools/install/test_guest_bundle.py",
+    "tools/ci/test_guest_network_proxy.py",
     "tools/install/test_inactive_integration_bundle.py",
     "tools/install/test_build_rootfs.py",
     "tools/install/test_verify_rootfs.py",

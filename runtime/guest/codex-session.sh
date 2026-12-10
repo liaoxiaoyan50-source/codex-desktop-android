@@ -77,7 +77,23 @@ client_compat_args=()
 if [[ "${CODEX_PHONE_CLIENT_COMPAT:-0}" == 1 ]]; then
     client_compat_args+=(--no-sandbox --no-zygote --enable-logging=stderr)
 fi
-"$client_launcher" "${client_compat_args[@]}" "${CODEX_GRAPHICS_CLIENT_ARGS[@]}" --lang="${CODEX_LANGUAGE:-zh-CN}" --ozone-platform=x11 --force-device-scale-factor="${CODEX_SCALE:-1.5}" --start-maximized --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CODEX_CDP_PORT" &
+# The chroot guest cannot connect directly under Android's untrusted_app
+# network policy. Android owns the actual loopback CONNECT endpoint; the guest
+# only receives its URL and one-launch token through the private environment.
+# Chromium's proxy URL carries the token as Basic credentials. Do not put the
+# bare token in argv or log it: only the process environment and the proxy
+# endpoint see it.
+proxy_args=()
+if [[ -n "${CODEX_NETWORK_PROXY:-}" ]]; then
+    if [[ -z "${CODEX_NETWORK_PROXY_TOKEN:-}" ]]; then
+        echo "codex-session: network proxy token is missing" >&2
+        exit 125
+    fi
+    proxy_args+=(--proxy-server="${CODEX_NETWORK_PROXY}")
+    export HTTPS_PROXY="${CODEX_NETWORK_PROXY}" HTTP_PROXY="${CODEX_NETWORK_PROXY}"
+    export NO_PROXY="127.0.0.1,localhost"
+fi
+"$client_launcher" "${client_compat_args[@]}" "${CODEX_GRAPHICS_CLIENT_ARGS[@]}" "${proxy_args[@]}" --lang="${CODEX_LANGUAGE:-zh-CN}" --ozone-platform=x11 --force-device-scale-factor="${CODEX_SCALE:-1.5}" --start-maximized --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CODEX_CDP_PORT" &
 client_pid=$!
 if [[ "${CODEX_PHONE_CLIENT_COMPAT:-0}" == 1 ]]; then
     python3 -B /usr/local/lib/codex/codex_native_dialogs.py watch --pid "$client_pid" \

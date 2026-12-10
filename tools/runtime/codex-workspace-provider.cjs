@@ -132,10 +132,13 @@ async function validate(root, { execute = false } = {}) {
 function nativeInstructions(paths, options, original) {
   if (!selected()) return original(paths, options);
   const toolsDirectory = process.env.CODEX_TOOLS_DIR;
-  if (typeof toolsDirectory !== 'string' || !/^\/data\/(?:data|user\/\d+)\/com\.ai\.codex\/files\/codex-tools$/.test(toolsDirectory))
+  if (typeof toolsDirectory !== 'string' ||
+      !/^\/data\/(?:data|user\/\d+)\/[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\/files\/codex-tools$/.test(toolsDirectory))
     throw Error('Codex Android application identity is unavailable');
   const config = JSON.parse(fs.readFileSync(path.join(toolsDirectory, 'installation.json'), 'utf8'));
-  if (config.uid !== Number(process.env.CODEX_IME_UID)) throw Error('Codex dependency identity differs');
+  if (config.uid !== Number(process.env.CODEX_IME_UID) ||
+      path.resolve(config.filesDir, 'codex-tools') !== path.resolve(toolsDirectory))
+    throw Error('Codex dependency identity differs');
   const physical = guest => guest.startsWith(config.filesDir + '/') ? guest :
     path.join(config.filesDir, 'debian', guest);
   const bin = path.join(config.filesDir, 'codex-tools/bin');

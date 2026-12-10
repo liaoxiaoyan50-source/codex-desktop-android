@@ -684,6 +684,7 @@ public final class CodexRuntimeService extends Service {
             RuntimeActivations generationActivations) {
         java.lang.Process started = null;
         byte[] keyringPassword = null;
+        com.ai.codex.CodexNetworkProxy activeProxy = null;
         String failureDetail = "Codex 已中断。";
         boolean normalClientExit = false;
         try {
@@ -834,6 +835,12 @@ public final class CodexRuntimeService extends Service {
                                 || name.equals("TMPDIR")) continue;
                         guestEnv.add(argument);
                     }
+                    // The guest UID cannot connect directly under untrusted_app.
+                    // Bind a one-launch authenticated CONNECT endpoint in this
+                    // app process, where INTERNET is already granted.
+                    activeProxy = com.ai.codex.CodexNetworkProxy.start();
+                    guestEnv.add("CODEX_NETWORK_PROXY=" + activeProxy.proxyUrl());
+                    guestEnv.add("CODEX_NETWORK_PROXY_TOKEN=" + activeProxy.token());
                     // Host paths the session reaches. The X11 socket directory is
                     // bound at the guest's own /tmp, exactly as -b temp:/tmp does
                     // on the PRoot path, or DISPLAY=:2 connects to nothing.
@@ -931,6 +938,7 @@ public final class CodexRuntimeService extends Service {
                 report.finishWrite(output);
             } catch (Exception ignored) { if (output != null) report.failWrite(output); }
         } finally {
+            if (activeProxy != null) activeProxy.close();
             // Close this generation before waiting for Linux. Every transient
             // activation must also finish before workspaceClosed is published.
             generationActivations.cancel();
