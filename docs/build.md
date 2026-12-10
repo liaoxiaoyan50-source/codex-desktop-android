@@ -136,6 +136,14 @@ in-place update signed with that installation's original identity. Do not remove
 an existing installation merely to bypass this check: its private workspace may
 contain user data.
 
+The co-installed workflow publishes a self-contained test APK. It embeds the
+complete rootfs from the pinned full APK once, plus the matching desktop and GNU
+engine manifests; the installer recovers those payloads from the same image.
+Expect an artifact larger than 1.3 GB and the workflow's 90-minute timeout.
+`report.json` records `completeEnvironment`, the rootfs size and SHA-256, and
+both payload versions. A build that omits the rootfs or duplicates its payloads
+fails verification.
+
 To sign a debug candidate with an explicitly supplied existing key, set
 `CODEX_SIGNING_KEYSTORE`. Optional environment variables are
 `CODEX_SIGNING_STORE_PASSWORD`, `CODEX_SIGNING_KEY_ALIAS` and
