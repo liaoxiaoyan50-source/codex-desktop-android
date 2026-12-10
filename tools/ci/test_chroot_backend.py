@@ -488,6 +488,22 @@ class AppTransportSourceBuildTest(unittest.TestCase):
         self.assertIn('application_view = "/data/data/" + canonical.name', app)
         self.assertNotIn('"/data/data/com.ai.codex"', app)
 
+    def test_native_progress_never_shares_the_lifecycle_pipe(self):
+        """Diagnostic progress must not pollute the strict fd 2 lifecycle stream.
+
+        The C spawn maps the report pipe to fd 2, and codex_shizuku_bootstrap.report()
+        writes only compact JSON frames there. The native bootstrap previously printed
+        plain progress text to stderr, so its first progress line made Java reject the
+        stream as transportFailed before a setup diagnostic could be emitted.
+        """
+        assets = ROOT / "tools" / "executor" / "shizuku-service" / "transport" / "src" / "main" / "assets" / "codex-executor"
+        native = (assets / "codex_native_bootstrap.py").read_text(encoding="utf-8")
+        progress = native.split("    def progress(message):\n", 1)[1].split("\n    stage = ", 1)[0]
+        self.assertNotIn("sys.stderr", progress)
+        self.assertNotIn("print(", progress)
+        self.assertIn("native-bootstrap-progress.txt", progress)
+        self.assertIn('os.write(2, encoded)', (assets / "codex_shizuku_bootstrap.py").read_text(encoding="utf-8"))
+
     def test_python_seccomp_check_matches_the_c_toleration(self):
         assets = ROOT / "tools" / "executor" / "shizuku-service" / "transport" / "src" / "main" / "assets" / "codex-executor"
         native = (assets / "codex_native_bootstrap.py").read_text(encoding="utf-8")
