@@ -1,0 +1,555 @@
+apply plugin: 'com.android.application'
+apply from: '../../tools/recovery/android-signing.gradle'
+def allowDebugReleaseSigning = providers.gradleProperty('codexAllowDebugReleaseSigning')
+        .map { it.toBoolean() }
+        .getOrElse(false)
+android {
+    namespace 'com.ai.codex'
+    compileSdk 37
+    ndkVersion '29.0.14206865'
+    defaultConfig {
+        applicationId providers.gradleProperty('codexApplicationId').getOrElse('com.ai.codex')
+        minSdk 30
+        // The co-installed build targets the device's own API (Android 15 / 35).
+        // A targetSdk above what the platform supports makes the system start the
+        // process outside the usual app sandbox: on this device the packaged app
+        // reported Seccomp 0 while a normal third-party app reported 2, and the
+        // native executor refuses to run without the zygote seccomp filter.
+        targetSdk providers.gradleProperty('codexTargetSdk').map { it.toInteger() }.getOrElse(37)
+        versionCode providers.gradleProperty('codexVersionCode').map { it.toInteger() }.getOrElse(60)
+        versionName providers.gradleProperty('codexVersionName').getOrElse('0.2.0-dev-ime-refresh')
+        testInstrumentationRunner 'com.ai.codex.recovery.HardCrashInstrumentation'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled true
+    }
+    packaging { jniLibs { useLegacyPackaging true } }
+    sourceSets.main.jniLibs.srcDirs = [providers.gradleProperty('codexRuntimeJni').getOrElse('../native/runtime')]
+    sourceSets.debug.jniLibs.srcDirs = [providers.gradleProperty('codexDebugJni').getOrElse('../native/debug')]
+    externalNativeBuild { cmake { path '../install-native/CMakeLists.txt'; version '3.22.1' } }
+    // A debuggable build cannot host the packaged native executor: Android starts
+    // debuggable apps without the zygote seccomp filter, and admission requires
+    // PR_GET_SECCOMP == 2. A release build keeps the normal app sandbox, so it can.
+    buildTypes {
+        debug { debuggable true }
+        release {
+            debuggable false
+            minifyEnabled false
+            // Kept for explicit local test and co-installed builds. preReleaseBuild
+            // below refuses this fallback unless the build opts in or supplies an
+            // explicit update identity.
+            signingConfig signingConfigs.debug
+        }
+    }
+    buildFeatures {
+        aidl true
+        // The application id is a build input (see codexApplicationId); code
+        // that must identify its own installed package reads it from here instead
+        // of a literal, so a co-installed build keeps working.
+        buildConfig true
+    }
+}
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
+    implementation project(':lorie')
+    implementation project(':shizukuTransport')
+    implementation 'com.github.MuntashirAkon:libadb-android:3.1.1'
+    implementation 'org.conscrypt:conscrypt-android:2.5.3'
+    implementation 'org.bouncycastle:bcpkix-jdk15to18:1.81'
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+    implementation 'androidx.window:window-java:1.5.0'
+    implementation 'org.apache.commons:commons-compress:1.28.0'
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20260719'
+}
+
+// Never let an accidental release command fall back to Android's shared debug
+// key. The candidate builder supplies both values; co-installed test builds must
+// opt in explicitly and are not publishable artifacts.
+def requireReleaseSigning = {
+    def signingKey = System.getenv('CODEX_SIGNING_KEYSTORE')
+    def signingCertificate = System.getenv('CODEX_SIGNING_CERT_SHA256')
+    if (!allowDebugReleaseSigning
+            && (!signingKey?.trim() || !signingCertificate?.trim())) {
+        throw new GradleException(
+            'Refusing to build release with Android debug signing. '
+            + 'Set CODEX_SIGNING_KEYSTORE and CODEX_SIGNING_CERT_SHA256, '
+            + 'or pass -PcodexAllowDebugReleaseSigning=true for a non-publishable test build.')
+    }
+}
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    // Validate the actual certificate before any release compilation or packaging.
+    dependsOn 'validateCodexSigningIdentity'
+    doFirst { requireReleaseSigning() }
+}
+
+// Android substitutes ${applicationId} only in AndroidManifest.xml; inside a
+// res/xml resource it stays a literal, which turned shortcut intents into
+// "${applicationId}/com.ai.codex.AndroidToolsActivity" and made every pinned
+// shortcut fail to launch. Rewrite the placeholder with the real id on each
+// build so a co-installed build addresses its own components.
+def codexShortcutSource = file('src/main/res-template/codex_shortcuts.xml')
+abstract class CodexShortcutResources extends DefaultTask {
+    @OutputDirectory abstract DirectoryProperty getOutputDir()
+}
+def generateCodexShortcuts = tasks.register('generateCodexShortcuts', CodexShortcutResources) {
+    def resolveApplicationId = { -> providers.gradleProperty('codexApplicationId').getOrElse('com.ai.codex') }
+    inputs.file(codexShortcutSource)
+    inputs.property('applicationId', resolveApplicationId().toString())
+    outputDir.set(layout.buildDirectory.dir('generated/codexShortcuts'))
+    doLast {
+        def applicationId = resolveApplicationId()
+        def resolved = codexShortcutSource.text.replace('__CODEX_APPLICATION_ID__', applicationId)
+        if (resolved.contains('__CODEX_APPLICATION_ID__'))
+            throw new GradleException('Shortcut template still contains its placeholder')
+        def target = new File(outputDir.get().asFile, 'xml/codex_shortcuts.xml')
+        target.parentFile.mkdirs()
+        target.text = resolved
+    }
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.res?.addGeneratedSourceDirectory(generateCodexShortcuts) { it.outputDir }
+}
+
+// The :shizukuTransport module compiles its two JNI libraries from source, but
+// the executor deployment inventory pins the *published* bytes of those same
+// libraries. Shipping the module's rebuild therefore failed admission with
+// "Packaged native library digest mismatch". When a matching pair is supplied,
+// it wins over the module output.
+def transportJni = providers.gradleProperty('codexTransportJni')
+if (transportJni.isPresent()) {
+    def supplied = file(transportJni.get()).canonicalFile
+    def required = ['libcodex_shizuku_transport.so', 'libcodex_bionic_cwd.so']
+    required.each { name ->
+        if (!new File(supplied, 'arm64-v8a/' + name).isFile())
+            throw new GradleException('Transport JNI input is incomplete: ' + name)
+    }
+    android.sourceSets.main.jniLibs.srcDir(supplied)
+    // The module contributes the same two names; keep exactly one copy, and make
+    // sure it is the supplied pair rather than the module rebuild.
+    android.packaging.jniLibs.pickFirsts.add('**/libcodex_shizuku_transport.so')
+    android.packaging.jniLibs.pickFirsts.add('**/libcodex_bionic_cwd.so')
+}
+
+// A matched pair of GNU controller/Code Mode binaries is installed separately
+// from the immutable Bionic executor. Existing projects and credentials stay put.
+// Full APKs can keep only descriptors here and extract both payloads from the
+// single embedded image, including on an existing installation.
+def payloadsFromImage = providers.gradleProperty('codexPayloadsFromPhoneImage').getOrElse('false').toBoolean()
+if (payloadsFromImage && (!providers.gradleProperty('codexEmbedPhoneImage').getOrElse('false').toBoolean()
+        || providers.gradleProperty('codexExternalEnvironment').getOrElse('false').toBoolean()
+        || !providers.gradleProperty('codexPhoneImageAssets').isPresent()
+        || !providers.gradleProperty('codexDesktopClientAssets').isPresent()
+        || !providers.gradleProperty('codexGnuEngineAssets').isPresent()))
+    throw new GradleException('Image payload reuse requires an embedded image and both payload descriptors')
+def selectedEnginePayload = null
+def selectedDesktopPayload = null
+def addPayloadAssets = { String taskName, File supplied, String descriptor ->
+    if (!payloadsFromImage) {
+        android.sourceSets.main.assets.srcDir(supplied)
+    } else {
+        def staged = layout.buildDirectory.dir('generated/' + taskName)
+        def sync = tasks.register(taskName, PhoneImageAssets) {
+            from(supplied) { include descriptor }
+            outputDir.set(staged)
+            into outputDir
+        }
+        androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+            variant.sources.assets.addGeneratedSourceDirectory(sync) { it.outputDir }
+        }
+    }
+}
+def gnuEngineAssets = providers.gradleProperty('codexGnuEngineAssets')
+if (gnuEngineAssets.isPresent()) {
+    def supplied = file(gnuEngineAssets.get()).canonicalFile
+    def descriptor = new File(supplied, 'gnu-engine/manifest.json')
+    if (!descriptor.isFile()) throw new GradleException('GNU engine payload manifest is missing')
+    def engine = new groovy.json.JsonSlurper().parse(descriptor)
+    selectedEnginePayload = engine
+    if (engine.schema != 'codex.gnu-engine.payload.v1' || engine.target != 'aarch64-unknown-linux-gnu'
+            || engine.files*.name != ['codex-native', 'codex-code-mode-host'])
+        throw new GradleException('Unsupported GNU engine payload identity')
+    def externalPayload = providers.gradleProperty('codexExternalEnvironment').getOrElse('false').toBoolean()
+    // Explicit backend-only update: reuse the environment and embed its new pair.
+    def embeddedUpdate = providers.gradleProperty('codexEmbedGnuEngineUpdate').getOrElse('false').toBoolean()
+    if (embeddedUpdate && !externalPayload)
+        throw new GradleException('codexEmbedGnuEngineUpdate requires codexExternalEnvironment')
+    engine.files.each { item ->
+        def binary = new File(supplied, 'gnu-engine/' + item.name)
+        if (((!externalPayload && !payloadsFromImage) || embeddedUpdate) && (!binary.isFile() || binary.length() != item.bytes))
+            throw new GradleException('GNU engine payload size differs: ' + item.name)
+        if (externalPayload && !embeddedUpdate && binary.exists()) throw new GradleException('Split APK must not contain the GNU payload')
+    }
+    addPayloadAssets('syncGnuPayloadMetadata', supplied, 'gnu-engine/manifest.json')
+}
+
+// A desktop update can be staged separately in a local candidate APK.
+def desktopClientAssets = providers.gradleProperty('codexDesktopClientAssets')
+if (desktopClientAssets.isPresent()) {
+    def supplied = file(desktopClientAssets.get()).canonicalFile
+    def manifest = new File(supplied, 'desktop-client/manifest.json')
+    def archive = new File(supplied, 'desktop-client/client.tgz')
+    def externalPayload = providers.gradleProperty('codexExternalEnvironment').getOrElse('false').toBoolean()
+    if (!manifest.isFile() || (!externalPayload && !payloadsFromImage && !archive.isFile()))
+        throw new GradleException('Desktop update assets are incomplete')
+    def desktop = new groovy.json.JsonSlurper().parse(manifest)
+    selectedDesktopPayload = desktop
+    if (desktop.schema != 'codex.desktop.payload.v1' || desktop.architecture != 'arm64'
+            || (!externalPayload && !payloadsFromImage && archive.length() != desktop.compressedBytes))
+        throw new GradleException('Desktop update assets do not match their manifest')
+    if (externalPayload && archive.exists()) throw new GradleException('Split APK must not contain the desktop payload')
+    android.androidResources.noCompress.add('tgz')
+    addPayloadAssets('syncDesktopPayloadMetadata', supplied, 'desktop-client/manifest.json')
+}
+
+// A complete first-install release is selected separately from executor assets.
+// No download-supplied checksum can become the installation trust descriptor.
+def phoneImageAssets = providers.gradleProperty('codexPhoneImageAssets')
+abstract class PhoneImageAssets extends Sync {
+    @OutputDirectory abstract DirectoryProperty getOutputDir()
+}
+if (phoneImageAssets.isPresent()) {
+    def supplied = file(phoneImageAssets.get()).canonicalFile
+    def releaseFile = new File(supplied, 'phone-runtime/release.json')
+    def inventoryFile = new File(supplied, 'phone-runtime/inventory.json')
+    if (!releaseFile.isFile() || !inventoryFile.isFile()) throw new GradleException('Complete phone image release assets are missing')
+    def release = new groovy.json.JsonSlurper().parse(releaseFile)
+    if (payloadsFromImage && (release.clientPayload != selectedDesktopPayload || release.enginePayload != selectedEnginePayload))
+        throw new GradleException('Payload descriptors differ from the embedded image')
+    def hash = java.security.MessageDigest.getInstance('SHA-256').digest(inventoryFile.bytes).encodeHex().toString()
+    if (release.format != 'codex.phone-image.v1' || hash != release.inventorySha256
+            || inventoryFile.length() != release.inventoryBytes || release.accountIncluded || release.keyringIncluded) {
+        throw new GradleException('Complete phone image release assets do not match their inventory')
+    }
+    def embedArchive = providers.gradleProperty('codexEmbedPhoneImage').getOrElse('false').toBoolean()
+    if (embedArchive) {
+        def archive = new File(supplied, 'phone-runtime/codex-phone-rootfs.tar.gz')
+        if (!archive.isFile() || archive.length() != release.spec.compressedBytes)
+            throw new GradleException('The full APK requires its matching embedded rootfs archive')
+        // AGP expands assets ending in .gz before APK packaging. Stage the
+        // original gzip bytes as .tgz, then store them without recompression.
+        android.androidResources.noCompress.add('tgz')
+    }
+    def stagedImage = layout.buildDirectory.dir('generated/phoneImageAssets')
+    def syncPhoneImageAssets = tasks.register('syncPhoneImageAssets', PhoneImageAssets) {
+        from(supplied) {
+            include 'phone-runtime/release.json', 'phone-runtime/inventory.json'
+            if (embedArchive) include 'phone-runtime/codex-phone-rootfs.tar.gz'
+            rename { name -> name == 'codex-phone-rootfs.tar.gz' ? 'codex-phone-rootfs.tgz' : name }
+        }
+        outputDir.set(stagedImage)
+        into outputDir
+    }
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        variant.sources.assets.addGeneratedSourceDirectory(syncPhoneImageAssets) { it.outputDir }
+    }
+}
+
+// Explicit reviewed deployment only. Merely linking the transport must never
+// select it or embed an obsolete local staging directory by accident.
+def qualifiedExecutorAssets = providers.gradleProperty('codexExecutorAssets')
+def requireExecutor = providers.gradleProperty('codexRequireExecutor').map { it.toBoolean() }.orElse(false)
+if (requireExecutor.get() && !qualifiedExecutorAssets.isPresent()) {
+    throw new GradleException('Production candidate builds require -PcodexExecutorAssets and -PcodexExecutorJni')
+}
+if (qualifiedExecutorAssets.isPresent()) {
+    def supplied = file(qualifiedExecutorAssets.get()).canonicalFile
+    if (!supplied.isDirectory() || !new File(supplied, 'codex-executor-deployment.json').isFile()
+            || !new File(supplied, 'codex-executor-qualification.json').isFile()
+            || !new File(supplied, 'codex-executor-evidence.json').isFile()
+            || !new File(supplied, 'codex-executor-manifest.json').isFile()) {
+        throw new GradleException('Selected executor assets lack the explicit deployment, source manifest or qualification evidence')
+    }
+    android.sourceSets.main.assets.srcDir(supplied)
+    // AAPT's default <dir>_* rule drops Python's __phello__ and other
+    // underscore package directories despite their signed inventory.
+    android.androidResources.ignoreAssetsPattern = '!.svn:!.git:!.DS_Store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
+}
+
+// A separately selected, manifest-pinned native executor payload. Preserve ELF
+// bytes because both Java and the pre-interpreter admission verify its hashes.
+def executorJni = providers.gradleProperty('codexExecutorJni')
+if (requireExecutor.get() && !executorJni.isPresent()) {
+    throw new GradleException('Production candidate builds require -PcodexExecutorJni')
+}
+if (executorJni.isPresent()) {
+    if (!qualifiedExecutorAssets.isPresent()) throw new GradleException('Executor JNI requires explicit deployment assets')
+    def supplied = file(executorJni.get()).canonicalFile
+    def deployment = new groovy.json.JsonSlurper().parse(new File(file(qualifiedExecutorAssets.get()), 'codex-executor-deployment.json'))
+    // Three libraries are built by :shizukuTransport rather than shipped here;
+    // libcodex_app_transport.so carries this build's admission policy and must be
+    // compiled from source, so it is excluded from the payload comparison too.
+    def moduleBuilt = ['libcodex_shizuku_transport.so', 'libcodex_bionic_cwd.so',
+                       'libcodex_app_transport.so']
+    def expected = deployment.nativeLibraries.keySet().findAll { !(it in moduleBuilt) }.toSet()
+    def actual = fileTree(new File(supplied, 'arm64-v8a')).files.collect { it.name }.toSet()
+    if (expected != actual) throw new GradleException('Executor JNI differs from its deployment inventory')
+    expected.each { name ->
+        def input = new File(supplied, 'arm64-v8a/' + name)
+        def digest = java.security.MessageDigest.getInstance('SHA-256').digest(input.bytes).encodeHex().toString()
+        if (digest != deployment.nativeLibraries[name]) throw new GradleException('Executor JNI hash differs: ' + name)
+    }
+    android.sourceSets.main.jniLibs.srcDir(supplied)
+    expected.each { name -> android.sourceSets.debug.jniLibs.exclude('**/' + name) }
+    android.packaging.jniLibs.keepDebugSymbols.add('**/lib*.so')
+}
+
+// The main APK is an update of the installed native workspace. Omitting its
+// executor silently launches the legacy client without the projects bind and
+// makes new conversations fail with EACCES. Compilation and unit tests may
+// still run without a package; an APK/AAB must always select both inputs.
+def verifyExecutorPackaging = tasks.register('verifyExecutorPackaging') {
+    def hasAssets = qualifiedExecutorAssets.isPresent()
+    def hasJni = executorJni.isPresent()
+    inputs.property('hasExecutorAssets', hasAssets)
+    inputs.property('hasExecutorJni', hasJni)
+    doLast {
+        if (!hasAssets || !hasJni) {
+            throw new GradleException('Codex APK/AAB packaging requires the reviewed native executor. Use tools/runtime/build-production-candidate.py build --help, or supply both -PcodexExecutorAssets and -PcodexExecutorJni. An incomplete update would break project access (EACCES).')
+        }
+    }
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def suffix = variant.name.capitalize()
+    tasks.configureEach { task ->
+        if (task.name in ['merge' + suffix + 'Assets', 'package' + suffix, 'package' + suffix + 'Bundle']) {
+            task.dependsOn(verifyExecutorPackaging)
+        }
+    }
+}
+
+// The native file transport fixture executes only these APK-owned public source
+// files. Generated assets are debug-only, so the release has no probe payload.
+def nativeFilesRpcAssets = layout.buildDirectory.dir('generated/nativeFilesRpcAssets')
+abstract class NativeFilesRpcAssets extends Sync {
+    @OutputDirectory abstract DirectoryProperty getOutputDir()
+}
+def syncNativeFilesRpcAssets = tasks.register('syncNativeFilesRpcAssets', NativeFilesRpcAssets) {
+    from(rootProject.file('..')) {
+        include 'tools/executor/exec_server.py', 'tools/executor/native_files.py',
+                'tools/executor/policy_intent.py', 'tools/policy/managed_policy.py',
+                'tools/executor/native_files_server.py', 'tools/executor/native_files_rpc_fixture.py'
+        into 'native-files-rpc'
+    }
+    outputDir.set(nativeFilesRpcAssets)
+    into outputDir
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(syncNativeFilesRpcAssets) { it.outputDir }
+}
+
+def localToolsAssets = layout.buildDirectory.dir('generated/codexToolsAssets')
+def syncLocalToolsAssets = tasks.register('syncCodexToolsAssets', NativeFilesRpcAssets) {
+    from(rootProject.file('../third-party/dsh-go-phone')) { into 'dsh-go-phone-notices' }
+    from(rootProject.file('../tools/runtime/install_phone_mcp.py')) { into 'codex-tools' }
+    from(rootProject.file('../plugins/codex-android')) { into 'codex-android'; exclude '**/__pycache__/**', '**/*.pyc' }
+    from(rootProject.file('../tools/runtime/codex_tools.py')) { into 'codex-tools' }
+    from(rootProject.file('../tools/runtime/proot_compat.py')) { into 'codex-tools' }
+    from(rootProject.file('../tools/runtime/codex-workspace-provider.cjs')) { into 'codex-tools' }
+    from(rootProject.file('../tools/runtime/install-workspace-provider.py')) { into 'codex-tools' }
+    from(rootProject.file('../tools/runtime/codex_phone_profile.py')) { into 'codex-tools' }
+    from(rootProject.file('../tools/runtime/codex_native_dialogs.py')) { into 'codex-tools' }
+    from(rootProject.file('../tools/runtime/codex-phone-dialogs.css')) { into 'codex-tools' }
+    from(rootProject.file('../runtime/guest/codex-session.sh')) { into 'codex-tools' }
+    from(rootProject.file('../runtime/guest')) {
+        include 'codex_ime.py', 'keyboard-focus.js', 'codex-graphics.sh', 'codex-software-probe.py'
+        into 'codex-tools'
+    }
+    from(rootProject.file('../tools/runtime')) {
+        include 'workspace-node-check.cjs', 'workspace-python-check.py', 'workspace-render-check.py'
+        into 'codex-tools'
+    }
+    from(rootProject.file('../tools/context/codex_agent_context.py')) { into 'codex-tools' }
+    from(rootProject.file('../config/agent-context/codex.v1.json')) {
+        into 'codex-tools'
+        rename { 'agent-environment.v1.json' }
+    }
+    outputDir.set(localToolsAssets)
+    into outputDir
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(syncLocalToolsAssets) { it.outputDir }
+}
+
+def localToolsJni = layout.buildDirectory.dir('generated/codexToolsJni')
+abstract class CodexToolsLauncher extends Exec {
+    @OutputDirectory abstract DirectoryProperty getOutputDir()
+}
+def buildLocalToolsLauncher = tasks.register('buildCodexToolsLauncher', CodexToolsLauncher) {
+    def source = rootProject.file('../tools/runtime/codex-tools-launcher.c')
+    def host = System.getProperty('os.name').toLowerCase().contains('windows') ? 'windows-x86_64' :
+            System.getProperty('os.name').toLowerCase().contains('mac') ? 'darwin-x86_64' : 'linux-x86_64'
+    def ndk = androidComponents.sdkComponents.ndkDirectory.get().asFile
+    def toolchain = new File(ndk, 'toolchains/llvm/prebuilt/' + host)
+    def compiler = new File(toolchain, 'bin/clang' + (host.startsWith('windows') ? '.exe' : ''))
+    def binary = localToolsJni.map { it.file('arm64-v8a/libcodex_tools_launcher.so').asFile }
+    outputDir.set(localToolsJni)
+    inputs.file(source)
+    inputs.file(new File(ndk, 'source.properties'))
+    outputs.file(binary)
+    doFirst { binary.get().parentFile.mkdirs() }
+    commandLine compiler.absolutePath, '--target=aarch64-linux-android30',
+            '--sysroot=' + new File(toolchain, 'sysroot').absolutePath,
+            '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIE', '-pie', '-fstack-protector-strong',
+            '-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384,-z,common-page-size=16384',
+            source.absolutePath, '-o', binary.get().absolutePath
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.jniLibs.addGeneratedSourceDirectory(buildLocalToolsLauncher) { it.outputDir }
+}
+def privateExecProbeAssets = layout.buildDirectory.dir('generated/privateExecProbeAssets')
+def syncPrivateExecProbeAssets = tasks.register('syncPrivateExecProbeAssets', NativeFilesRpcAssets) {
+    from(rootProject.file('..')) {
+        include 'tools/executor/exec_server.py', 'tools/executor/native_files.py',
+                'tools/executor/policy_intent.py', 'tools/policy/managed_policy.py',
+                'tools/executor/native_files_rpc_fixture.py',
+                'tools/executor/native_file_streams.py',
+                'tools/executor/private_exec_broker.py', 'tools/executor/private_exec_fixture.py',
+                'tools/executor/native_runtime_startup.py', 'tools/executor/native_path_uri.py',
+                'tools/executor/native_session_recovery.py'
+        into 'private-exec-probe'
+    }
+    outputDir.set(privateExecProbeAssets)
+    into outputDir
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(syncPrivateExecProbeAssets) { it.outputDir }
+}
+// An explicit local staging directory from the authenticated Android CPython
+// recipe. APK signature covers the embedded libraries and standard library.
+android.sourceSets.debug.assets.srcDir(file(providers.gradleProperty('codexDebugAssets').getOrElse('../native/python-debug-assets')))
+
+def managedProcessProbeAssets = layout.buildDirectory.dir('generated/managedProcessProbeAssets')
+def syncManagedProcessProbeAssets = tasks.register('syncManagedProcessProbeAssets', NativeFilesRpcAssets) {
+    from(rootProject.file('..')) {
+        include 'tools/executor/exec_server.py', 'tools/executor/native_files.py',
+                'tools/executor/policy_intent.py', 'tools/policy/managed_policy.py',
+                'tools/executor/native_files_rpc_fixture.py', 'tools/executor/native_process_policy.py',
+                'tools/executor/native-managed-test.py', 'tools/executor/native_managed_android_fixture.py'
+        into 'managed-process-probe'
+    }
+    outputDir.set(managedProcessProbeAssets)
+    into outputDir
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(syncManagedProcessProbeAssets) { it.outputDir }
+}
+
+def processRpcProbeAssets = layout.buildDirectory.dir('generated/processRpcProbeAssets')
+def syncProcessRpcProbeAssets = tasks.register('syncProcessRpcProbeAssets', NativeFilesRpcAssets) {
+    from(rootProject.file('..')) {
+        include 'tools/executor/exec_server.py', 'tools/executor/native_files.py',
+                'tools/executor/policy_intent.py', 'tools/policy/managed_policy.py',
+                'tools/executor/native_files_rpc_fixture.py', 'tools/executor/native_process_policy.py',
+                'tools/executor/native_processes.py', 'tools/executor/test_native_processes_live.py',
+                'tools/executor/native_environment.py', 'tools/executor/native_environment_unicode.py',
+                'tools/executor/native_processes_android_fixture.py'
+        into 'process-rpc-probe'
+    }
+    outputDir.set(processRpcProbeAssets)
+    into outputDir
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(syncProcessRpcProbeAssets) { it.outputDir }
+}
+
+def nativeExecutorProbeAssets = layout.buildDirectory.dir('generated/nativeExecutorProbeAssets')
+def syncNativeExecutorProbeAssets = tasks.register('syncNativeExecutorProbeAssets', NativeFilesRpcAssets) {
+    from(rootProject.file('..')) {
+        include 'tools/executor/exec_server.py', 'tools/executor/native_files.py',
+                'tools/executor/policy_intent.py', 'tools/policy/managed_policy.py',
+                'tools/executor/native_files_rpc_fixture.py', 'tools/executor/native_process_policy.py',
+                'tools/executor/native_processes.py', 'tools/executor/native_file_streams.py',
+                'tools/executor/native_environment.py', 'tools/executor/native_environment_unicode.py',
+                'tools/executor/native_executor_backend.py', 'tools/executor/private_exec_broker.py',
+                'tools/executor/native_runtime_startup.py', 'tools/executor/native_path_uri.py',
+                'tools/executor/native_session_recovery.py',
+                'tools/executor/test_native_processes_live.py', 'tools/executor/test_native_executor_transport.py',
+                'tools/executor/native_executor_android_fixture.py'
+        into 'native-executor-probe'
+    }
+    outputDir.set(nativeExecutorProbeAssets)
+    into outputDir
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(syncNativeExecutorProbeAssets) { it.outputDir }
+}
+
+def gnuManagedProbeAssets = layout.buildDirectory.dir('generated/gnuManagedProbeAssets')
+def syncGnuManagedProbeAssets = tasks.register('syncGnuManagedProbeAssets', NativeFilesRpcAssets) {
+    from(rootProject.file('..')) {
+        include 'tools/executor/exec_server.py', 'tools/executor/native_files.py',
+                'tools/executor/policy_intent.py', 'tools/policy/managed_policy.py',
+                'tools/executor/native_files_rpc_fixture.py', 'tools/executor/native_process_policy.py',
+                'tools/executor/native_processes.py', 'tools/executor/native_environment.py',
+                'tools/executor/native_environment_unicode.py',
+                'tools/executor/gnu-runtime/gnu_process_adapter.py',
+                'tools/executor/gnu-runtime/gnu_runtime_capacity.py',
+                'tools/executor/gnu-runtime/gnu_runtime_address.py',
+                'tools/executor/gnu-runtime/test_gnu_process_adapter.py',
+                'tools/executor/gnu-runtime/managed_android_fixture.py'
+        into 'gnu-managed-probe'
+    }
+    outputDir.set(gnuManagedProbeAssets)
+    into outputDir
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(syncGnuManagedProbeAssets) { it.outputDir }
+}
+
+def gnuExecutorAssets = layout.buildDirectory.dir('generated/gnuExecutorAssets')
+def syncGnuExecutorAssets = tasks.register('syncGnuExecutorAssets', NativeFilesRpcAssets) {
+    from(rootProject.file('..')) {
+        include 'tools/executor/exec_server.py', 'tools/executor/native_files.py',
+                'tools/executor/policy_intent.py', 'tools/policy/managed_policy.py',
+                'tools/executor/native_process_policy.py', 'tools/executor/native_processes.py',
+                'tools/executor/native_file_streams.py', 'tools/executor/native_environment.py',
+                'tools/executor/native_environment_unicode.py', 'tools/executor/native_executor_backend.py',
+                'tools/executor/private_exec_broker.py', 'tools/executor/gnu-runtime/gnu_process_adapter.py',
+                'tools/executor/native_runtime_startup.py', 'tools/executor/native_path_uri.py',
+                'tools/executor/native_session_recovery.py',
+                'tools/executor/gnu-runtime/gnu_runtime_capacity.py',
+                'tools/executor/gnu-runtime/gnu_runtime_address.py',
+                'tools/executor/gnu-runtime/gnu_executor_broker.py'
+        into 'gnu-executor'
+    }
+    outputDir.set(gnuExecutorAssets)
+    into outputDir
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(syncGnuExecutorAssets) { it.outputDir }
+}
+
+// Local native outputs are ignored by Git. A stale diagnostic must never enter
+// production merely because it was left in the runtime build directory.
+tasks.register('verifyRuntimeLibraries') {
+    doLast {
+        def runtime = file(providers.gradleProperty('codexRuntimeJni').getOrElse('../native/runtime'))
+        def required = ['libproot.so', 'libproot-loader.so', 'libproot-loader32.so',
+                        'libtalloc.so', 'libandroid-shmem.so']
+            .collect { 'arm64-v8a/' + it }.toSet()
+        def actual = fileTree(runtime).files.collect {
+            runtime.toPath().relativize(it.toPath()).toString().replace('\\', '/')
+        }.toSet()
+        // The five PRoot libraries are mandatory. A build that does not rebuild
+        // the :lorie CMake project may stage libXlorie.so here as well, so it is
+        // the only admitted extra input.
+        def optional = ['arm64-v8a/libXlorie.so'] as Set
+        if (!actual.containsAll(required) || !(actual - required).every { it in optional }) {
+            throw new GradleException("Native runtime inputs differ: missing=${required - actual}, unexpected=${actual - required - optional}. Diagnostics belong in native/debug.")
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'verifyRuntimeLibraries' }
+
+// Run phone, diagnostics and platform compatibility checks independently of legacy installer fixtures.
+if (providers.gradleProperty('codexPhoneTestsOnly').isPresent()) {
+    android.sourceSets.test.java.setSrcDirs(['src/test/java/com/ai/codex/phone', 'src/test/java/com/ai/codex/diagnostics'])
+}
+android.sourceSets.test.java.srcDir('src/compatibilityTest/java')
