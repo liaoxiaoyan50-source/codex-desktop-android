@@ -1,0 +1,20 @@
+def allowDebugReleaseSigning = providers.gradleProperty('codexAllowDebugReleaseSigning')
+        .map { it.toBoolean() }
+        .getOrElse(false)
+
+def requireReleaseSigning = {
+    def signingKey = System.getenv('CODEX_SIGNING_KEYSTORE')
+    def signingCertificate = System.getenv('CODEX_SIGNING_CERT_SHA256')
+    if (!allowDebugReleaseSigning
+            && (!signingKey?.trim() || !signingCertificate?.trim())) {
+        throw new GradleException(
+            'Refusing to build release with Android debug signing. '
+            + 'Set CODEX_SIGNING_KEYSTORE and CODEX_SIGNING_CERT_SHA256, '
+            + 'or pass -PcodexAllowDebugReleaseSigning=true for a non-publishable test build.')
+    }
+}
+
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    dependsOn 'validateCodexSigningIdentity'
+    doFirst { requireReleaseSigning() }
+}
