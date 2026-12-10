@@ -306,9 +306,19 @@ async def run(apk, uid, parent, nonce, launch_path, control_fd=3, *, launch_orig
         cancelled.set()
 
     def progress(message):
-        # stderr reaches runtime.log; the Android window wait renews its
-        # deadline while this transcript keeps making observable progress.
-        print(f"[codex-bootstrap] {message}", file=sys.stderr, flush=True)
+        # FD 2 is the sole private lifecycle-report stream. Diagnostic text
+        # here would make the strict JSON parser fail before any setup error
+        # can be reported. Keep bounded progress in app-private storage; the
+        # Android window wait renews its deadline from runtime.log separately.
+        try:
+            path = DATA / "files" / "native-bootstrap-progress.txt"
+            with path.open("a", encoding="utf-8") as stream:
+                if stream.tell() > 1 << 20:
+                    stream.seek(0)
+                    stream.truncate()
+                stream.write(f"[codex-bootstrap] {message}\n")
+        except BaseException:
+            pass
 
     stage = "control"
     trace_stage(stage)
