@@ -15,7 +15,8 @@ class GuestNetworkProxyTest(unittest.TestCase):
         # The desktop launcher must not invoke an unconfigured direct-network
         # path. A missing proxy is a visible failure, not an implicit fallback.
         self.assertIn('CODEX_NETWORK_PROXY', self.session)
-        self.assertIn('--proxy-server="${CODEX_NETWORK_PROXY}"', self.session)
+        self.assertIn('--proxy-server="http://${CODEX_NETWORK_PROXY}"', self.session)
+        self.assertIn('HTTPS_PROXY="http://${CODEX_NETWORK_PROXY}"', self.session)
         self.assertIn('NO_PROXY', self.session)
         self.assertIn('127.0.0.1', self.session)
         # PRoot remains a supported no-root fallback: absence of the proxy must
@@ -49,6 +50,7 @@ class GuestNetworkProxyTest(unittest.TestCase):
         java = JAVA.read_text(encoding="utf-8")
         self.assertIn("isAllowedTarget", java)
         self.assertIn("MessageDigest.isEqual", java)
+        self.assertIn("Proxy-Authenticate: Basic", java)
         self.assertIn('"127.0.0.1"', java)
         self.assertIn("parseConnectAuthority", java)
         # The upstream connector must be reached only after method, auth and

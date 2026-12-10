@@ -123,3 +123,25 @@ test('26.1103 resolver preserves failures and rejects unexpected startup transpo
   await assert.rejects(integrateStartupTransportResolver(()=>{throw Error('resolver failed');},phone)(input),/resolver failed/);
   await assert.rejects(integrateStartupTransportResolver(()=>({...options(),spawnCommand:'other'}),phone)(input),/Unsupported/);
 });
+
+const { installProxyAuthentication } = require('./codex-workspace-provider.cjs');
+
+test('proxy authentication answers only the exact loopback proxy challenge', async () => {
+  const listeners = {};
+  const electron = { app: { on(event, fn) { listeners[event] = fn; } } };
+  assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'a'.repeat(64) }), true);
+  let prevented = 0;
+  let called;
+  const event = { preventDefault() { prevented++; } };
+  listeners.login(event, {}, { isRequest: true }, { isProxy: false, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
+  assert.equal(prevented, 0);
+  assert.equal(called, undefined);
+  listeners.login(event, {}, { isRequest: true }, { isProxy: true, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
+  assert.equal(prevented, 1);
+  assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
+});
+
+test('proxy authentication refuses missing configuration without mutating electron', () => {
+  const electron = { app: { on() { throw new Error('must not register'); } } };
+  assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1' }), false);
+});

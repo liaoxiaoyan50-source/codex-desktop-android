@@ -79,7 +79,7 @@ public final class CodexNetworkProxy implements AutoCloseable {
 
     public int port() { return server.getLocalPort(); }
     public String token() { return token; }
-    public String proxyUrl() { return "http://codex:" + token + "@127.0.0.1:" + port(); }
+    public String proxyUrl() { return "127.0.0.1:" + port(); }
 
     private static String newToken() {
         byte[] bytes = new byte[32];
@@ -206,7 +206,7 @@ public final class CodexNetworkProxy implements AutoCloseable {
             byte[] basic = ("Basic " + java.util.Base64.getEncoder().encodeToString(
                     ("codex:" + token).getBytes(StandardCharsets.US_ASCII))).getBytes(StandardCharsets.US_ASCII);
             if (!MessageDigest.isEqual(actual, bearer) && !MessageDigest.isEqual(actual, basic)) {
-                reply(client, 407, "Proxy Authentication Required");
+                client.getOutputStream().write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Codex\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                 return;
             }
             if (!request[0].equals("CONNECT")) {

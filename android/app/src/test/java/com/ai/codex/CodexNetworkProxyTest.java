@@ -50,8 +50,9 @@ public final class CodexNetworkProxyTest {
             fail("unauthenticated request reached the network");
             return null;
         });
-        assertTrue(client.output.toString(StandardCharsets.US_ASCII.name())
-                .startsWith("HTTP/1.1 407 "));
+        String challenge = client.output.toString(StandardCharsets.US_ASCII.name());
+        assertTrue(challenge.startsWith("HTTP/1.1 407 "));
+        assertTrue(challenge.contains("Proxy-Authenticate: Basic realm=\"Codex\""));
     }
 
     @Test public void rejectsNonConnectMethodsWithoutOpeningAnUpstream() throws Exception {

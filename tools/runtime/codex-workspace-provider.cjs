@@ -330,8 +330,31 @@ function installPhoneFullscreen(electron, env = process.env) {
   return true;
 }
 
-if (process.versions.electron && process.type === 'browser' && process.env.CODEX_PHONE_CLIENT_COMPAT === '1') {
-  installPhoneFullscreen(require('electron'));
+// Chromium ignores credentials embedded in a --proxy-server URL. The launch
+// arguments and HTTP(S)_PROXY values carry only the loopback endpoint; supply
+// this launch's token when Chromium raises the proxy's Basic challenge.
+function installProxyAuthentication(electron, env = process.env) {
+  if (env.CODEX_PHONE_CLIENT_COMPAT !== '1') return false;
+  const endpoint = env.CODEX_NETWORK_PROXY;
+  const token = env.CODEX_NETWORK_PROXY_TOKEN;
+  if (typeof endpoint !== 'string' || !/^127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(endpoint) ||
+      typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || !electron.app) return false;
+  const installed = Symbol.for('codex.proxyAuthentication.v1');
+  if (electron.app[installed]) return true;
+  electron.app[installed] = true;
+  electron.app.on('login', (event, _webContents, details, authInfo, callback) => {
+    if (!authInfo?.isProxy || !details?.isRequest ||
+        endpoint !== authInfo.host + ':' + authInfo.port) return;
+    event.preventDefault();
+    callback('codex', token);
+  });
+  return true;
 }
 
-module.exports = { integrate, integrateNetworkProbe, integrateStartupTransportResolver, installPhoneFullscreen, phoneWindowMode, readConfig, manifest, copyArchive, validate, officialUrl };
+if (process.versions.electron && process.type === 'browser' && process.env.CODEX_PHONE_CLIENT_COMPAT === '1') {
+  const electron = require('electron');
+  installPhoneFullscreen(electron);
+  installProxyAuthentication(electron);
+}
+
+module.exports = { integrate, integrateNetworkProbe, integrateStartupTransportResolver, installPhoneFullscreen, installProxyAuthentication, phoneWindowMode, readConfig, manifest, copyArchive, validate, officialUrl };
