@@ -139,6 +139,46 @@ test('proxy authentication answers only the exact loopback proxy challenge', asy
   listeners.login(event, {}, {}, { isProxy: true, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
   assert.equal(prevented, 1);
   assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
+  // Chromium 26.1120 reports these fields as strings; a strict type check
+  // previously meant the challenge was never answered.
+  prevented = 0; called = undefined;
+  listeners.login(event, {}, {}, { isProxy: true, host: '127.0.0.1', port: '4444' }, (...args) => { called = args; });
+  assert.equal(prevented, 1);
+  assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
+});
+
+test('proxy authentication also listens on a session and a future webContents', () => {
+  const app = {}, sessionLogin = [], contentLogin = [];
+  const electron = {
+    app: { on(event, fn) { (app[event] ||= []).push(fn); } },
+    session: { defaultSession: { on(event, fn) { if (event === 'login') sessionLogin.push(fn); } } },
+  };
+  assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'a'.repeat(64) }), true);
+  assert.equal(sessionLogin.length, 1);
+  for (const created of app['web-contents-created'] || [])
+    created({}, { session: { on(event, fn) { if (event === 'login') contentLogin.push(fn); } } });
+  assert.equal(contentLogin.length, 1);
+  for (const handle of [...sessionLogin, ...contentLogin]) {
+    let called;
+    handle({ preventDefault() {} }, {}, {}, { isProxy: true, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
+    assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
+  }
+});
+
+test('proxy authentication pins the renderer session to the loopback endpoint', async () => {
+  const calls = [];
+  const session = {
+    on() {},
+    async setProxy(options) { calls.push(options); },
+  };
+  const electron = {
+    app: { on() {}, isReady: () => true },
+    session: { defaultSession: session },
+    webContents: { getAllWebContents: () => [] },
+  };
+  assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'a'.repeat(64) }), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [{ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:4444', proxyBypassRules: '<-loopback>' }]);
 });
 
 test('proxy authentication refuses missing configuration without mutating electron', () => {

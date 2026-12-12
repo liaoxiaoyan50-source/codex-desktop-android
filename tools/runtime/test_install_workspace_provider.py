@@ -231,6 +231,8 @@ class WorkspaceAdapterTest(unittest.TestCase):
         start = 8 + header_size + int(member['offset'])
         entry = content[start:start + member['size']]
         self.assertLess(entry.index(b'installPhoneFullscreen'), entry.index(b'fixtureStarted'))
+        self.assertLess(entry.index(b'installProxyAuthentication'), entry.index(b'fixtureStarted'))
+        self.assertIn(b'phone window and proxy bootstrap v2', entry)
         self.assertEqual('current', ADAPTER.install(self.asar, self.state)['status'])
 
     def test_existing_client_hook_can_upgrade_without_replacing_its_official_backup(self):

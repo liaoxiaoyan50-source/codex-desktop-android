@@ -19,6 +19,11 @@ class GuestNetworkProxyTest(unittest.TestCase):
         self.assertIn('proxy_env="http://codex:${CODEX_NETWORK_PROXY_TOKEN}@${CODEX_NETWORK_PROXY}"', self.session)
         self.assertIn('NO_PROXY', self.session)
         self.assertIn('127.0.0.1', self.session)
+        # Keep the endpoint out of the Linux/GNOME proxy parser, whose
+        # credentials are ignored (Chromium bug 16709), and let Electron's
+        # login handler answer the proxy challenge.
+        self.assertIn('--proxy-bypass-list="<-loopback>"', self.session)
+        self.assertIn('https_proxy="$proxy_env" http_proxy="$proxy_env"', self.session)
         # PRoot remains a supported no-root fallback: absence of the proxy must
         # not turn into a mandatory token check there.
         self.assertIn('if [[ -n "${CODEX_NETWORK_PROXY:-}" ]]; then', self.session)

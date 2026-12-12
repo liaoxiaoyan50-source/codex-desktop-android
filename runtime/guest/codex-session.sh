@@ -89,12 +89,18 @@ if [[ -n "${CODEX_NETWORK_PROXY:-}" ]]; then
         echo "codex-session: network proxy token is missing" >&2
         exit 125
     fi
-    proxy_args+=(--proxy-server="http://${CODEX_NETWORK_PROXY}")
-    # Native CLI/git/Rust requests bypass Electron's login event and therefore
-    # need Basic credentials in the conventional environment variables.
+    # Chromium ignores credentials embedded in --proxy-server and Linux's
+    # system proxy parser logs the same 16709 warning for the environment form.
+    # Native CLI/git/Rust requests still need conventional Basic credentials.
     proxy_env="http://codex:${CODEX_NETWORK_PROXY_TOKEN}@${CODEX_NETWORK_PROXY}"
     export HTTPS_PROXY="$proxy_env" HTTP_PROXY="$proxy_env"
-    export NO_PROXY="127.0.0.1,localhost"
+    export https_proxy="$proxy_env" http_proxy="$proxy_env"
+    export NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost"
+    # Chromium's own proxy switches use the same endpoint. Prefer the argument
+    # form that handles an authenticated challenge through app.login rather than
+    # the GNOME proxy resolver; keep the fixed endpoint and answer it below.
+    proxy_args+=(--proxy-server="http://${CODEX_NETWORK_PROXY}"
+        --proxy-bypass-list="<-loopback>")
 fi
 "$client_launcher" "${client_compat_args[@]}" "${CODEX_GRAPHICS_CLIENT_ARGS[@]}" "${proxy_args[@]}" --lang="${CODEX_LANGUAGE:-zh-CN}" --ozone-platform=x11 --force-device-scale-factor="${CODEX_SCALE:-1.5}" --start-maximized --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CODEX_CDP_PORT" &
 client_pid=$!

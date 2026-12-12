@@ -279,9 +279,15 @@ def adaptation_plan(stream, source_sha256, *, bootstrap=True, catalog_sync=True)
                         raise ValueError('The window bootstrap differs from the reviewed bytes')
                     # Register before the upstream bootstrap creates any windows,
                     # independently of lazy startup/configuration dependencies.
-                    data = (b";/* Codex phone window bootstrap v1 */\n"
-                            b"require('/usr/local/lib/codex/codex-workspace-provider.cjs')"
-                            b".installPhoneFullscreen(require('electron'));\n") + data
+                    # Register both window policy and proxy authentication before
+                    # the upstream bootstrap creates a session or issues a request.
+                    # Proxy challenges can be raised during startup, before the
+                    # lazy dependency module that imports this provider has run.
+                    data = (b";/* Codex phone window and proxy bootstrap v2 */\n"
+                            b"const __codexElectron=require('electron');\n"
+                            b"const __codexProvider=require('/usr/local/lib/codex/codex-workspace-provider.cjs');\n"
+                            b"__codexProvider.installPhoneFullscreen(__codexElectron);\n"
+                            b"__codexProvider.installProxyAuthentication(__codexElectron);\n") + data
                     segment = data
                     size = len(data)
                     changed.append(location)
