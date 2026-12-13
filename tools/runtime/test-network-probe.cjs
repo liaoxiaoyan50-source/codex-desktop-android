@@ -126,7 +126,7 @@ test('26.1103 resolver preserves failures and rejects unexpected startup transpo
 
 const { installProxyAuthentication } = require('./codex-workspace-provider.cjs');
 
-test('proxy authentication answers only the exact loopback proxy challenge', async () => {
+test('proxy authentication answers proxy challenges without trusting a reported target host', async () => {
   const listeners = {};
   const electron = { app: { on(event, fn) { listeners[event] = fn; } } };
   assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'a'.repeat(64) }), true);
@@ -145,6 +145,42 @@ test('proxy authentication answers only the exact loopback proxy challenge', asy
   listeners.login(event, {}, {}, { isProxy: true, host: '127.0.0.1', port: '4444' }, (...args) => { called = args; });
   assert.equal(prevented, 1);
   assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
+  // Chromium may report the challenged target site instead of the loopback
+  // proxy. This launch has exactly one trusted proxy, so host/port must not
+  // be used to reject the challenge.
+  prevented = 0; called = undefined;
+  listeners.login(event, {}, {}, { isProxy: true, host: 'chatgpt.com', port: 443 }, (...args) => { called = args; });
+  assert.equal(prevented, 1);
+  assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
+});
+
+test('proxy authentication binds the webContents login event as well as the app event', async () => {
+  const app = {}, contentLogin = [], sessionLogin = [];
+  const existing = {
+    session: { on(event, fn) { if (event === 'login') sessionLogin.push(fn); } },
+    on(event, fn) { if (event === 'login') contentLogin.push(fn); },
+  };
+  const electron = {
+    app: { on(event, fn) { (app[event] ||= []).push(fn); }, isReady: () => true },
+    session: { defaultSession: { on(event, fn) { if (event === 'login') sessionLogin.push(fn); } } },
+    webContents: { getAllWebContents: () => [existing] },
+  };
+  assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'c'.repeat(64) }), true);
+  assert.equal(sessionLogin.length, 2); // default session + existing content session
+  assert.equal(contentLogin.length, 1); // existing webContents login
+  let called;
+  contentLogin[0]({}, {}, {}, { isProxy: true, host: 'chatgpt.com', port: 443 }, (...args) => { called = args; });
+  assert.deepEqual(called, ['codex', 'c'.repeat(64)]);
+  let newContentLogin = [];
+  const created = {
+    session: { on(event, fn) { if (event === 'login') sessionLogin.push(fn); } },
+    on(event, fn) { if (event === 'login') newContentLogin.push(fn); },
+  };
+  for (const fn of app['web-contents-created'] || []) fn({}, created);
+  assert.equal(newContentLogin.length, 1);
+  called = undefined;
+  newContentLogin[0]({}, {}, {}, { isProxy: true, host: 'statsig.anthropic.com', port: 443 }, (...args) => { called = args; });
+  assert.deepEqual(called, ['codex', 'c'.repeat(64)]);
 });
 
 test('proxy authentication also listens on a session and a future webContents', () => {
