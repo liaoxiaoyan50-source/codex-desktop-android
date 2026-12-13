@@ -181,6 +181,21 @@ test('proxy authentication pins the renderer session to the loopback endpoint', 
   assert.deepEqual(calls, [{ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:4444', proxyBypassRules: '<-loopback>' }]);
 });
 
+test('proxy authentication tolerates a wrapped session without setProxy', async () => {
+  const app = {};
+  const listens = [];
+  const electron = {
+    app: { on(event, fn) { (app[event] ||= []).push(fn); }, isReady: () => true },
+    session: { defaultSession: { on(event, fn) { listens.push(fn); } } },
+    webContents: { getAllWebContents: () => [] },
+  };
+  assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'a'.repeat(64) }), true);
+  await new Promise(resolve => setImmediate(resolve));
+  let called;
+  listens[0]({}, {}, {}, { isProxy: true, host: '127.0.0.1', port: '4444' }, (...args) => { called = args; });
+  assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
+});
+
 test('proxy authentication refuses missing configuration without mutating electron', () => {
   const electron = { app: { on() { throw new Error('must not register'); } } };
   assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1' }), false);

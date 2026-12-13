@@ -75,7 +75,14 @@ trap 'kill "$ime_pid" "$wm_pid" ${dialogs_pid:+"$dialogs_pid"} 2>/dev/null || tr
 # Android app isolation and Codex permission routing are separate and unchanged.
 client_compat_args=()
 if [[ "${CODEX_PHONE_CLIENT_COMPAT:-0}" == 1 ]]; then
-    client_compat_args+=(--no-sandbox --no-zygote --enable-logging=stderr)
+    # Logging is useful on the phone path, but a real chroot does not need
+    # Chromium's PRoot-only sandbox/zygote workarounds. Keeping them would
+    # disable the sandbox and add an extra process layer on a performance-
+    # sensitive rooted device.
+    client_compat_args+=(--enable-logging=stderr)
+    if [[ "${CODEX_CHROOT:-0}" != 1 ]]; then
+        client_compat_args+=(--no-sandbox --no-zygote)
+    fi
 fi
 # The chroot guest cannot connect directly under Android's untrusted_app
 # network policy. Android owns the actual loopback CONNECT endpoint; the guest

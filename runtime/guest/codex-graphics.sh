@@ -14,9 +14,13 @@ codex_select_graphics() {
     # real window on the Android KGSL path. Auto therefore means the safe
     # compatibility path on this client; explicit acceleration remains
     # selectable for devices whose Zink presentation is known good.
-    if [[ "$requested" == auto && "${CODEX_PHONE_CLIENT_COMPAT:-0}" == 1 ]]; then
+    if [[ "$requested" == auto && "${CODEX_PHONE_CLIENT_COMPAT:-0}" == 1 \
+            && "${CODEX_CHROOT:-0}" != 1 ]]; then
+        # This fallback is for the PRoot path. A real chroot has no ptrace /
+        # seccomp translation problem, so auto must keep the hardware probe
+        # available there instead of silently forcing CPU rendering.
         requested=software
-        reason="automatic compatibility on Android"
+        reason="automatic compatibility on Android PRoot"
     fi
     # Keep unrelated loader paths (native execution/keyring), remove only our GPU prefix.
     local library_path="" part

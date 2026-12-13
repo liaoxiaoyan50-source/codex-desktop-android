@@ -376,7 +376,16 @@ function installProxyAuthentication(electron, env = process.env) {
     if (!session || pinned.has(session)) return;
     pinned.add(session);
     try {
-      await session.setProxy({
+      const setProxy = session.setProxy ?? session.setProxy?.bind?.(session);
+      if (typeof setProxy !== 'function') {
+        // Electron 26 wraps the Session object in this distribution; the
+        // command-line proxy switch still routes requests, and the login
+        // handler above answers the 407 challenge. Do not fail startup solely
+        // because this optional session method is absent.
+        console.error('[codex-proxy] optional session proxy pin unavailable');
+        return;
+      }
+      await setProxy.call(session, {
         mode: 'fixed_servers',
         proxyRules: 'http://' + endpoint,
         proxyBypassRules: '<-loopback>',

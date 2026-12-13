@@ -503,6 +503,11 @@ class AppTransportSourceBuildTest(unittest.TestCase):
         self.assertNotIn("print(", progress)
         self.assertIn("native-bootstrap-progress.txt", progress)
         self.assertIn('os.write(2, encoded)', (assets / "codex_shizuku_bootstrap.py").read_text(encoding="utf-8"))
+        # The recovery scanner runs on the same fd 2 stream after setup. Its
+        # old progress prints also became malformed lifecycle frames.
+        recovery = (ROOT / "tools" / "executor" / "native_session_recovery.py").read_text(encoding="utf-8")
+        self.assertNotIn("codex-quiescence: scanning", recovery)
+        self.assertNotIn("codex-quiescence: scanned", recovery)
 
     def test_python_seccomp_check_matches_the_c_toleration(self):
         assets = ROOT / "tools" / "executor" / "shizuku-service" / "transport" / "src" / "main" / "assets" / "codex-executor"

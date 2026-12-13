@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.name == "posix", "Requires bash/Linux")
 class GraphicsSelectionTest(unittest.TestCase):
-    def run_selector(self, mode, probe=None):
+    def run_selector(self, mode, probe=None, chroot=False):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             prefix = home / 'gpu'
@@ -22,7 +22,7 @@ class GraphicsSelectionTest(unittest.TestCase):
                 file = prefix / 'bin/glx-clear-probe'; file.parent.mkdir(); file.write_text('#!/bin/bash\n' + probe + '\n'); file.chmod(0o700)
             script = 'source "$SELECTOR"; codex_select_graphics; result=$?; printf "RESULT=%s SW=%s GALLIUM=%s VK=%s LD=%s\\n" "$result" "${LIBGL_ALWAYS_SOFTWARE:-}" "${GALLIUM_DRIVER:-}" "${VK_DRIVER_FILES:-}" "${LD_LIBRARY_PATH:-}"; exit "$result"'
             env = dict(os.environ, HOME=str(home), SELECTOR=str(ROOT/'runtime/guest/codex-graphics.sh'),
-                CODEX_PHONE_CLIENT_COMPAT='1', CODEX_GRAPHICS_MODE=mode, CODEX_GPU_PREFIX=str(prefix), CODEX_KGSL_DEVICE=str(device),
+                CODEX_PHONE_CLIENT_COMPAT='1', CODEX_CHROOT='1' if chroot else '0', CODEX_GRAPHICS_MODE=mode, CODEX_GPU_PREFIX=str(prefix), CODEX_KGSL_DEVICE=str(device),
                 CODEX_SOFTWARE_PROBE=str(software_probe),
                 LD_LIBRARY_PATH=str(prefix/'lib')+':/keep-native-libs', VK_DRIVER_FILES='stale', LIBGL_ALWAYS_SOFTWARE='stale')
             return subprocess.run(['bash','-c',script], env=env, text=True, capture_output=True, timeout=15)
@@ -35,7 +35,12 @@ class GraphicsSelectionTest(unittest.TestCase):
         run = self.run_selector('auto','exit 0')
         self.assertEqual(run.returncode,0,run.stderr)
         self.assertIn('GALLIUM=llvmpipe',run.stdout)
-        self.assertIn('automatic compatibility on Android',run.stdout)
+        self.assertIn('automatic compatibility on Android PRoot',run.stdout)
+    def test_chroot_auto_keeps_hardware_when_presentation_probe_passes(self):
+        run = self.run_selector('auto','exit 0', chroot=True)
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertIn('SW= GALLIUM=zink',run.stdout)
+        self.assertNotIn('automatic compatibility',run.stdout)
     def test_software_does_not_attempt_hardware(self):
         run = self.run_selector('software','exit 99')
         self.assertEqual(run.returncode,0,run.stderr)

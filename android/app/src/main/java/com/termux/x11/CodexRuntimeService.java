@@ -841,6 +841,10 @@ public final class CodexRuntimeService extends Service {
                     activeProxy = com.ai.codex.CodexNetworkProxy.start();
                     guestEnv.add("CODEX_NETWORK_PROXY=" + activeProxy.proxyUrl());
                     guestEnv.add("CODEX_NETWORK_PROXY_TOKEN=" + activeProxy.token());
+                    // Mark the real-chroot backend explicitly. The guest uses this
+                    // only to avoid PRoot-specific Chromium workarounds and the
+                    // PRoot-only automatic software-rendering downgrade.
+                    guestEnv.add("CODEX_CHROOT=1");
                     // Host paths the session reaches. The X11 socket directory is
                     // bound at the guest's own /tmp, exactly as -b temp:/tmp does
                     // on the PRoot path, or DISPLAY=:2 connects to nothing.

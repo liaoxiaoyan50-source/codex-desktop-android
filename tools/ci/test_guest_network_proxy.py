@@ -42,6 +42,8 @@ class GuestNetworkProxyTest(unittest.TestCase):
                       service)
         self.assertIn('guestEnv.add("CODEX_NETWORK_PROXY_TOKEN=" + activeProxy.token());',
                       service)
+        self.assertIn('guestEnv.add("CODEX_CHROOT=1");', service)
+        self.assertIn('if [[ "${CODEX_CHROOT:-0}" != 1 ]]; then', self.session)
 
     def test_provider_accepts_a_coinstalled_app_id_but_checks_the_descriptor(self):
         provider = (ROOT / "tools/runtime/codex-workspace-provider.cjs").read_text(encoding="utf-8")
