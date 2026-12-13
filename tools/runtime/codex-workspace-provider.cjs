@@ -152,7 +152,7 @@ function nativeInstructions(paths, options, original) {
     'The executable launchers enter the app-private Debian environment under the ordinary Android application UID. ' +
     'Use the physical task directory as cwd. The default Python command remains Android Python; use workspace-python3 for these bundled libraries. ' +
     'LibreOffice, Poppler and image conversion tools are also in the launcher directory. ' +
-    'These dependency launchers use the ordinary app UID. Device Root operations use the separately authorized Android device bridge.';
+    'These dependency launchers use the ordinary Android application UID. Device Root operations use the separately authorized Android device bridge.';
 }
 
 function integrate(original) {
@@ -339,35 +339,59 @@ function installProxyAuthentication(electron, env = process.env) {
   const token = env.CODEX_NETWORK_PROXY_TOKEN;
   if (typeof endpoint !== 'string' || !/^127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(endpoint) ||
       typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || !electron.app) return false;
-  const installed = Symbol.for('codex.proxyAuthentication.v2');
+  const installed = Symbol.for('codex.proxyAuthentication.v3');
   if (electron.app[installed]) return true;
   electron.app[installed] = true;
-  const answer = (event, _webContents, _details, authInfo, callback) => {
-    if (!authInfo?.isProxy || !callback) return false;
-    const host = String(authInfo.host ?? '').replace(/^\[|\]$/g, '');
-    const expectedPort = endpoint.split(':')[1];
-    if (host !== '127.0.0.1' || String(authInfo.port) !== expectedPort) return false;
+
+  // Electron 159 can report a proxy challenge whose `host` is the target site
+  // (for example chatgpt.com:443), not this launch's loopback proxy. The app
+  // only installs one trusted proxy for this guest, so an `isProxy` challenge
+  // from that proxy must be answered regardless of the reported host. Keep a
+  // header fallback for Electron revisions that omit `isProxy` on proxy auth.
+  const hasProxyChallenge = details => {
+    const headers = details?.responseHeaders;
+    if (!headers || typeof headers !== 'object') return false;
+    return Object.keys(headers).some(name => name.toLowerCase() === 'proxy-authenticate');
+  };
+  const answered = new WeakSet();
+  const answer = (event, _webContents, details, authInfo, callback) => {
+    if (!authInfo || typeof callback !== 'function') return false;
+    if (authInfo.isProxy !== true && !hasProxyChallenge(details)) return false;
+    if (answered.has(callback)) return true;
+    answered.add(callback);
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
-    console.error('[codex-proxy] answering proxy challenge host=' + host + ' port=' + authInfo.port);
+    const safe = value => typeof value === 'string' || typeof value === 'number' ? String(value).slice(0, 80) : '';
+    console.error('[codex-proxy] answering proxy challenge host=' + safe(authInfo.host) +
+      ' port=' + safe(authInfo.port) + ' scheme=' + safe(authInfo.scheme) +
+      ' reportedProxy=' + String(authInfo.isProxy));
     callback('codex', token);
     return true;
   };
-  // 26.1120 emits Chromium's proxy challenge as Electron `login`. Keep both
-  // shapes: Chromium reports the host and port as strings, while Electron
-  // reports them as values; comparing without coercion rejected every retry.
-  electron.app.on('login', (event, webContents, details, authInfo, callback) =>
-    answer(event, webContents, details, authInfo, callback));
-  // If a client build exposes the session hook rather than the app event, answer
-  // there too. `onBeforeSendHeaders` is not used: it cannot retry a 407.
-  const handler = (event, webContents, details, authInfo, callback) =>
+  const login = (event, webContents, details, authInfo, callback) =>
     answer(event, webContents, details, authInfo, callback);
-  if (electron.session?.defaultSession?.on) {
-    electron.session.defaultSession.on('login', handler);
-  }
-  electron.app.on('web-contents-created', (_event, contents) => {
-    if (contents && contents.session && typeof contents.session.on === 'function')
-      contents.session.on('login', handler);
-  });
+
+  electron.app.on('login', login);
+
+  const sessions = new WeakSet();
+  const contentsBound = new WeakSet();
+  const attachSession = session => {
+    if (!session || sessions.has(session) || typeof session.on !== 'function') return;
+    sessions.add(session);
+    session.on('login', login);
+  };
+  const bindContents = contents => {
+    if (!contents) return;
+    attachSession(contents.session);
+    if (!contentsBound.has(contents) && typeof contents.on === 'function') {
+      contentsBound.add(contents);
+      contents.on('login', login);
+    }
+  };
+
+  attachSession(electron.session?.defaultSession);
+  for (const contents of electron.webContents?.getAllWebContents?.() ?? []) bindContents(contents);
+  electron.app.on('web-contents-created', (_event, contents) => bindContents(contents));
+
   // On Linux Electron may prefer the desktop proxy resolver (which logs that
   // URL credentials are ignored) over the command-line switch. Pin the session
   // to the same loopback endpoint so the login handler is actually reached.
@@ -376,16 +400,18 @@ function installProxyAuthentication(electron, env = process.env) {
     if (!session || pinned.has(session)) return;
     pinned.add(session);
     try {
-      const setProxy = session.setProxy ?? session.setProxy?.bind?.(session);
+      const setProxy = typeof session.setProxy === 'function'
+        ? session.setProxy.bind(session)
+        : undefined;
       if (typeof setProxy !== 'function') {
         // Electron 26 wraps the Session object in this distribution; the
         // command-line proxy switch still routes requests, and the login
-        // handler above answers the 407 challenge. Do not fail startup solely
+        // handlers above answer the 407 challenge. Do not fail startup solely
         // because this optional session method is absent.
         console.error('[codex-proxy] optional session proxy pin unavailable');
         return;
       }
-      await setProxy.call(session, {
+      await setProxy({
         mode: 'fixed_servers',
         proxyRules: 'http://' + endpoint,
         proxyBypassRules: '<-loopback>',
@@ -395,11 +421,12 @@ function installProxyAuthentication(electron, env = process.env) {
       console.error('[codex-proxy] session proxy pin failed: ' + (error?.message ?? error));
     }
   };
-  const sessions = () => {
+  const pinAll = () => {
     if (electron.session?.defaultSession) pin(electron.session.defaultSession);
     for (const contents of electron.webContents?.getAllWebContents?.() ?? []) pin(contents.session);
   };
-  if (electron.app.isReady?.()) sessions(); else if (typeof electron.app.once === 'function') electron.app.once('ready', sessions);
+  if (electron.app.isReady?.()) pinAll();
+  else if (typeof electron.app.once === 'function') electron.app.once('ready', pinAll);
   electron.app.on('web-contents-created', (_event, contents) => pin(contents?.session));
   return true;
 }
