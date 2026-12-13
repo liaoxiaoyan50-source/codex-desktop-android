@@ -509,6 +509,19 @@ class AppTransportSourceBuildTest(unittest.TestCase):
         self.assertNotIn("codex-quiescence: scanning", recovery)
         self.assertNotIn("codex-quiescence: scanned", recovery)
 
+    def test_chroot_keeps_chromium_sandbox_flags(self):
+        """Real chroot still needs the Android Chromium compatibility switches.
+
+        The Chromium Linux sandbox has no usable SUID/user-namespace setup in
+        the Android guest. Run83 removed --no-sandbox and the client died with
+        SIGTRAP (exit 133) before creating a window. Android app isolation is
+        a separate boundary; the graphical client must keep these flags.
+        """
+        session = (ROOT / "runtime/guest/codex-session.sh").read_text(encoding="utf-8")
+        block = session.split("client_compat_args=()", 1)[1].split("# The chroot guest", 1)[0]
+        self.assertIn("--no-sandbox --no-zygote --enable-logging=stderr", block)
+        self.assertNotIn('CODEX_CHROOT:-0}', block)
+
     def test_python_seccomp_check_matches_the_c_toleration(self):
         assets = ROOT / "tools" / "executor" / "shizuku-service" / "transport" / "src" / "main" / "assets" / "codex-executor"
         native = (assets / "codex_native_bootstrap.py").read_text(encoding="utf-8")
