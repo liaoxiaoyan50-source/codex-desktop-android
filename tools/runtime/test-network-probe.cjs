@@ -154,6 +154,25 @@ test('proxy authentication answers proxy challenges without trusting a reported 
   assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
 });
 
+test('a refused auth challenge is recorded, so silence is distinguishable from no event', async () => {
+  const listeners = {};
+  const electron = { app: { on(event, fn) { listeners[event] = fn; } } };
+  assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'd'.repeat(64) }), true);
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => { lines.push(args.join(' ')); };
+  let called;
+  try {
+    // A non-proxy basic-auth challenge must still be observed. Run84/Run85 logs
+    // showed zero answered challenges, and the handler was silent when it
+    // refused, so "no event" and "event refused" were indistinguishable.
+    listeners.login({ preventDefault() {} }, {}, {}, { isProxy: false, host: 'chatgpt.com', port: 443 }, (...args) => { called = args; });
+  } finally { console.error = original; }
+  assert.equal(called, undefined, 'a non-proxy challenge must not receive the proxy token');
+  assert.ok(lines.some(line => line.includes('[codex-proxy] observed auth challenge')),
+    'a refused challenge must leave a diagnostic line');
+});
+
 test('proxy authentication binds the webContents login event as well as the app event', async () => {
   const app = {}, contentLogin = [], sessionLogin = [];
   const existing = {

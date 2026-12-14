@@ -354,13 +354,24 @@ function installProxyAuthentication(electron, env = process.env) {
     return Object.keys(headers).some(name => name.toLowerCase() === 'proxy-authenticate');
   };
   const answered = new WeakSet();
+  const safe = value => typeof value === 'string' || typeof value === 'number' ? String(value).slice(0, 80) : '';
+  // Record every callback, answered or not. Run84 and Run85 logs showed zero
+  // answered challenges and no other trace, which left "Chromium never emitted
+  // the event" indistinguishable from "the handler refused it". This changes
+  // observability only: the decision below is unchanged.
   const answer = (event, _webContents, details, authInfo, callback) => {
-    if (!authInfo || typeof callback !== 'function') return false;
-    if (authInfo.isProxy !== true && !hasProxyChallenge(details)) return false;
+    const usable = Boolean(authInfo) && typeof callback === 'function';
+    const headerChallenge = hasProxyChallenge(details);
+    const proxy = authInfo?.isProxy === true;
+    console.error('[codex-proxy] observed auth challenge host=' + safe(authInfo?.host) +
+      ' port=' + safe(authInfo?.port) + ' scheme=' + safe(authInfo?.scheme) +
+      ' reportedProxy=' + String(authInfo?.isProxy) +
+      ' headerChallenge=' + String(headerChallenge) + ' usable=' + String(usable));
+    if (!usable) return false;
+    if (!proxy && !headerChallenge) return false;
     if (answered.has(callback)) return true;
     answered.add(callback);
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
-    const safe = value => typeof value === 'string' || typeof value === 'number' ? String(value).slice(0, 80) : '';
     console.error('[codex-proxy] answering proxy challenge host=' + safe(authInfo.host) +
       ' port=' + safe(authInfo.port) + ' scheme=' + safe(authInfo.scheme) +
       ' reportedProxy=' + String(authInfo.isProxy));

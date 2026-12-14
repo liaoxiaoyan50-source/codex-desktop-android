@@ -46,6 +46,20 @@ public final class CodexNetworkProxy implements AutoCloseable {
     private final Connector connector;
     private int active;
 
+    /**
+     * Records whether a request carried credentials and how it was handled.
+     * Run84/Run85 device logs showed HTTP 407 with no client retry, and the
+     * proxy had no trace of the individual requests, so it was impossible to
+     * tell whether Chromium ever sent Proxy-Authorization. This is
+     * observability only: it never changes how a request is answered.
+     * android.util.Log is unavailable in JVM unit tests, so every failure to
+     * log is swallowed rather than breaking the request path.
+     */
+    static void observe(String message) {
+        try { android.util.Log.i("Codex-Network", message); }
+        catch (Throwable unavailable) { /* host unit tests */ }
+    }
+
     private CodexNetworkProxy(ServerSocket server, String token, Connector connector) {
         this.server = server;
         this.token = token;
@@ -201,11 +215,15 @@ public final class CodexNetworkProxy implements AutoCloseable {
                 }
                 if (count == 39) throw new IllegalArgumentException("Too many proxy headers");
             }
+            observe("request method=" + request[0] + " target=" + request[1]
+                    + " credentials=" + (auth == null ? "none" : "present"));
             byte[] actual = (auth == null ? "" : auth).getBytes(StandardCharsets.US_ASCII);
             byte[] bearer = ("Bearer " + token).getBytes(StandardCharsets.US_ASCII);
             byte[] basic = ("Basic " + java.util.Base64.getEncoder().encodeToString(
                     ("codex:" + token).getBytes(StandardCharsets.US_ASCII))).getBytes(StandardCharsets.US_ASCII);
             if (!MessageDigest.isEqual(actual, bearer) && !MessageDigest.isEqual(actual, basic)) {
+                observe("challenged target=" + request[1] + " credentials="
+                        + (auth == null ? "none" : "rejected"));
                 client.getOutputStream().write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Codex\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                 return;
             }
