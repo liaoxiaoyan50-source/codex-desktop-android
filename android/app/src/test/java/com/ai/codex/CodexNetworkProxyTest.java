@@ -21,6 +21,7 @@ public final class CodexNetworkProxyTest {
         assertTrue(CodexNetworkProxy.isAllowedTarget("persistent.oaistatic.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("statsig.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("statsig.anthropic.com", 443));
+        assertTrue(CodexNetworkProxy.isAllowedTarget("github.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("featuregates.org", 443));
         assertFalse(CodexNetworkProxy.isAllowedTarget("example.com", 443));
         assertFalse(CodexNetworkProxy.isAllowedTarget("api.openai.com.evil.test", 443));
@@ -45,17 +46,16 @@ public final class CodexNetworkProxyTest {
         }
     }
 
-    @Test public void forwardsOnlyAfterTheAuthenticationHeader() throws Exception {
+    @Test public void loopbackConnectIsAdmittedWithoutBrowserAuthentication() throws Exception {
+        // Chromium on this Linux build closes the transfer after the first
+        // bare 407; it never starts Electron's login flow. Loopback is the
+        // trust boundary (the endpoint is ephemeral and binds 127.0.0.1 only).
         FakeSocket client = new FakeSocket(
-                "CONNECT api.openai.com:443 HTTP/1.1\r\n"
-                        + "Proxy-Authorization: Bearer not-the-secret\r\n\r\n");
-        CodexNetworkProxy.serve(client, "the-secret", (host, port) -> {
-            fail("unauthenticated request reached the network");
-            return null;
-        });
-        String challenge = client.output.toString(StandardCharsets.US_ASCII.name());
-        assertTrue(challenge.startsWith("HTTP/1.1 407 "));
-        assertTrue(challenge.contains("Proxy-Authenticate: Basic realm=\"Codex\""));
+                "CONNECT api.openai.com:443 HTTP/1.1\r\nHost: api.openai.com:443\r\n\r\n");
+        CodexNetworkProxy.serve(client, "the-secret", (host, port) -> null);
+        String response = client.output.toString(StandardCharsets.US_ASCII.name());
+        assertTrue(response.startsWith("HTTP/1.1 502 "));
+        assertFalse(response.contains("407"));
     }
 
     @Test public void rejectsNonConnectMethodsWithoutOpeningAnUpstream() throws Exception {
@@ -66,8 +66,8 @@ public final class CodexNetworkProxyTest {
             fail("non-CONNECT request reached the network");
             return null;
         });
-        assertTrue(client.output.toString(StandardCharsets.US_ASCII.name())
-                .startsWith("HTTP/1.1 405 "));
+        String response = client.output.toString(StandardCharsets.US_ASCII.name());
+        assertTrue(response.startsWith("HTTP/1.1 405 "));
     }
 
     private static final class FakeSocket extends Socket {

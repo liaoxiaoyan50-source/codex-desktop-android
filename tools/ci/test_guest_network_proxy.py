@@ -15,14 +15,15 @@ class GuestNetworkProxyTest(unittest.TestCase):
         # The desktop launcher must not invoke an unconfigured direct-network
         # path. A missing proxy is a visible failure, not an implicit fallback.
         self.assertIn('CODEX_NETWORK_PROXY', self.session)
-        self.assertNotIn('--proxy-server=', self.session)
+        self.assertIn('--proxy-server="http://${CODEX_NETWORK_PROXY}"', self.session)
         self.assertIn('proxy_env="http://codex:${CODEX_NETWORK_PROXY_TOKEN}@${CODEX_NETWORK_PROXY}"', self.session)
         self.assertIn('NO_PROXY', self.session)
         self.assertIn('127.0.0.1', self.session)
-        # Run86 proved Chromium closes the loopback CONNECT after a bare 407
-        # and never raises Electron's login event, so Chromium must not use
-        # this authenticated proxy. Native HTTP clients keep the proxy env.
+        # Chromium keeps using the loopback endpoint, which admits CONNECT on
+        # its loopback trust boundary and enforces the exact host allow-list.
+        # Native HTTP clients keep the authenticated proxy env.
         self.assertIn('https_proxy="$proxy_env" http_proxy="$proxy_env"', self.session)
+        self.assertIn('--proxy-bypass-list="<-loopback>"', self.session)
         # PRoot remains a supported no-root fallback: absence of the proxy must
         # not turn into a mandatory token check there.
         self.assertIn('if [[ -n "${CODEX_NETWORK_PROXY:-}" ]]; then', self.session)
@@ -55,17 +56,14 @@ class GuestNetworkProxyTest(unittest.TestCase):
     def test_java_proxy_refuses_before_connecting(self):
         java = JAVA.read_text(encoding="utf-8")
         self.assertIn("isAllowedTarget", java)
-        self.assertIn("MessageDigest.isEqual", java)
-        self.assertIn("Proxy-Authenticate: Basic", java)
         self.assertIn('"127.0.0.1"', java)
         self.assertIn("parseConnectAuthority", java)
-        # The upstream connector must be reached only after method, auth and
-        # target admission.
-        auth = java.index("MessageDigest.isEqual")
+        # The upstream connector must be reached only after method and target
+        # admission. Loopback is the trust boundary; the host allow-list is
+        # still mandatory before any outbound connection.
         method = java.index('request[0].equals("CONNECT")')
         target = java.index("isAllowedTarget(host, port)")
         connect = java.index("connector.connect(host, port)")
-        self.assertLess(auth, method)
         self.assertLess(method, target)
         self.assertLess(target, connect)
 

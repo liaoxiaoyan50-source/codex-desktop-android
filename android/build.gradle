@@ -1,22 +1,11 @@
 buildscript {
     repositories {
         google()
-        // GitHub Actions has repeatedly received HTTP 429 from the main Maven
-        // Central host. repo1 is the same Maven Central content on its official
-        // CDN; keep both so local and CI resolution remain available.
-        maven { url 'https://repo1.maven.org/maven2' }
         mavenCentral()
     }
     dependencies { classpath 'com.android.tools.build:gradle:9.3.1' }
 }
-allprojects {
-    repositories {
-        google()
-        maven { url 'https://repo1.maven.org/maven2' }
-        mavenCentral()
-        maven { url 'https://jitpack.io' }
-    }
-}
+allprojects { repositories { google(); mavenCentral(); maven { url 'https://jitpack.io' } } }
 // Candidate builds select an inventoried X11 library explicitly. Its maintained
 // source remains in vendor/termux-x11; -PbuildX11FromSource enables the NDK build.
 subprojects { p ->

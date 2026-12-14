@@ -33,15 +33,27 @@ public final class CodexNetworkProxyTunnelTest {
         assertTrue(output.startsWith("HTTP/1.1 200 Connection Established\r\n\r\n"));
     }
 
-    @Test public void doesNotOpenUpstreamWhenProxyTokenIsWrong() throws Exception {
+    @Test public void loopbackAdmissionDoesNotRequireBrowserCredentials() throws Exception {
         FakeSocket client = new FakeSocket(
-                "CONNECT api.openai.com:443 HTTP/1.1\r\n"
-                        + "Proxy-Authorization: Bearer wrong\r\n\r\n");
+                "CONNECT api.openai.com:443 HTTP/1.1\r\nHost: api.openai.com:443\r\n\r\n");
+        final String[] connected = new String[2];
         CodexNetworkProxy.serve(client, "the-secret", (host, port) -> {
-            fail("wrong token opened upstream");
-            return null;
+            connected[0] = host;
+            connected[1] = Integer.toString(port);
+            return new Socket() {
+                @Override public java.io.InputStream getInputStream() {
+                    return new ByteArrayInputStream(new byte[0]);
+                }
+                @Override public java.io.OutputStream getOutputStream() {
+                    return new ByteArrayOutputStream();
+                }
+                @Override public void setSoTimeout(int timeout) {}
+                @Override public synchronized void close() {}
+            };
         });
-        assertTrue(client.output.toString(StandardCharsets.US_ASCII.name()).startsWith("HTTP/1.1 407 "));
+        assertEquals("api.openai.com", connected[0]);
+        assertEquals("443", connected[1]);
+        assertFalse(client.output.toString(StandardCharsets.US_ASCII.name()).contains("407"));
     }
 
     private static final class FakeSocket extends Socket {

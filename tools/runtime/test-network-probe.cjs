@@ -220,7 +220,7 @@ test('proxy authentication also listens on a session and a future webContents', 
   }
 });
 
-test('a chroot session is taken off Chromium proxy resolution', async () => {
+test('a chroot session keeps the loopback CONNECT endpoint', async () => {
   const calls = [];
   const session = {
     on() {},
@@ -233,7 +233,7 @@ test('a chroot session is taken off Chromium proxy resolution', async () => {
   };
   assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'a'.repeat(64) }), true);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, [{ mode: 'direct' }]);
+  assert.deepEqual(calls, [{ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:4444', proxyBypassRules: '<-loopback>' }]);
 });
 
 test('proxy authentication tolerates a wrapped session without setProxy', async () => {

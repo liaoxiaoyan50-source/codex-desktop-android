@@ -35,7 +35,7 @@ public final class CodexNetworkProxy implements AutoCloseable {
             java.util.Arrays.asList("openai.com", "api.openai.com", "chatgpt.com",
                     "ab.chatgpt.com", "chat.openai.com", "persistent.oaistatic.com",
                     "oaisidekickupdates.blob.core.windows.net", "statsig.com", "statsig.anthropic.com",
-                    "featuregates.org")));
+                    "featuregates.org", "github.com")));
     private final ServerSocket server;
     private final String token;
     private final ExecutorService workers = Executors.newFixedThreadPool(8, r -> {
@@ -218,16 +218,13 @@ public final class CodexNetworkProxy implements AutoCloseable {
             }
             observe("request method=" + request[0] + " target=" + request[1]
                     + " credentials=" + (auth == null ? "none" : "present"));
-            byte[] actual = (auth == null ? "" : auth).getBytes(StandardCharsets.US_ASCII);
-            byte[] bearer = ("Bearer " + token).getBytes(StandardCharsets.US_ASCII);
-            byte[] basic = ("Basic " + java.util.Base64.getEncoder().encodeToString(
-                    ("codex:" + token).getBytes(StandardCharsets.US_ASCII))).getBytes(StandardCharsets.US_ASCII);
-            if (!MessageDigest.isEqual(actual, bearer) && !MessageDigest.isEqual(actual, basic)) {
-                observe("challenged target=" + request[1] + " credentials="
-                        + (auth == null ? "none" : "rejected"));
-                client.getOutputStream().write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Codex\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                return;
-            }
+            // Loopback is the admission boundary. Chromium's Linux CONNECT path
+            // closes after a bare 407 without invoking Electron's login event,
+            // so requiring a browser-supplied credential makes every browser
+            // request fail before it reaches the network. The socket is bound
+            // to 127.0.0.1 on an ephemeral port and still enforces the exact
+            // Codex host allowlist below. Native clients may continue to send
+            // the launch token, but a missing one is not fatal for Chromium.
             if (!request[0].equals("CONNECT")) {
                 reply(client, 405, "Method Not Allowed");
                 return;

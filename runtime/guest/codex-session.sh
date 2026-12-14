@@ -84,28 +84,23 @@ if [[ "${CODEX_PHONE_CLIENT_COMPAT:-0}" == 1 ]]; then
 fi
 # The chroot guest cannot connect directly under Android's untrusted_app
 # network policy. Android owns the actual loopback CONNECT endpoint; the guest
-# only receives its URL and one-launch token through the private environment.
-# Chromium receives only the loopback endpoint. The app's Electron login
-# handler supplies the token when the proxy returns its Basic challenge; the
-# token is never placed in argv or logs.
+# receives its URL and one-launch token through the private environment.
+# Chromium uses the same endpoint. Its Linux CONNECT path does not deliver a
+# bare 407 to Electron's login event, so the loopback endpoint admits CONNECT
+# without a browser credential and enforces an exact Codex host allow-list.
+# Native CLI/git/Rust requests still receive conventional Basic credentials.
 proxy_args=()
 if [[ -n "${CODEX_NETWORK_PROXY:-}" ]]; then
     if [[ -z "${CODEX_NETWORK_PROXY_TOKEN:-}" ]]; then
         echo "codex-session: network proxy token is missing" >&2
         exit 125
     fi
-    # Chromium ignores credentials embedded in --proxy-server and Linux's
-    # system proxy parser logs the same 16709 warning for the environment form.
-    # Native CLI/git/Rust requests still need conventional Basic credentials.
     proxy_env="http://codex:${CODEX_NETWORK_PROXY_TOKEN}@${CODEX_NETWORK_PROXY}"
     export HTTPS_PROXY="$proxy_env" HTTP_PROXY="$proxy_env"
     export https_proxy="$proxy_env" http_proxy="$proxy_env"
     export NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost"
-    # Chromium never emits a proxy auth event for this loopback CONNECT tunnel:
-    # it closes after the bare 407 before Electron's login event. Do not put
-    # Chromium behind that proxy. The Electron adapter sets the session to
-    # direct routing, while native CLI/git/Rust processes use the authenticated
-    # HTTP(S)_PROXY values above.
+    proxy_args+=(--proxy-server="http://${CODEX_NETWORK_PROXY}"
+        --proxy-bypass-list="<-loopback>")
 fi
 "$client_launcher" "${client_compat_args[@]}" "${CODEX_GRAPHICS_CLIENT_ARGS[@]}" "${proxy_args[@]}" --lang="${CODEX_LANGUAGE:-zh-CN}" --ozone-platform=x11 --force-device-scale-factor="${CODEX_SCALE:-1.5}" --start-maximized --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CODEX_CDP_PORT" &
 client_pid=$!
