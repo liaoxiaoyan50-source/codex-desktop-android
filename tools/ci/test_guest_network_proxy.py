@@ -15,14 +15,13 @@ class GuestNetworkProxyTest(unittest.TestCase):
         # The desktop launcher must not invoke an unconfigured direct-network
         # path. A missing proxy is a visible failure, not an implicit fallback.
         self.assertIn('CODEX_NETWORK_PROXY', self.session)
-        self.assertIn('--proxy-server="http://${CODEX_NETWORK_PROXY}"', self.session)
+        self.assertNotIn('--proxy-server=', self.session)
         self.assertIn('proxy_env="http://codex:${CODEX_NETWORK_PROXY_TOKEN}@${CODEX_NETWORK_PROXY}"', self.session)
         self.assertIn('NO_PROXY', self.session)
         self.assertIn('127.0.0.1', self.session)
-        # Keep the endpoint out of the Linux/GNOME proxy parser, whose
-        # credentials are ignored (Chromium bug 16709), and let Electron's
-        # login handler answer the proxy challenge.
-        self.assertIn('--proxy-bypass-list="<-loopback>"', self.session)
+        # Run86 proved Chromium closes the loopback CONNECT after a bare 407
+        # and never raises Electron's login event, so Chromium must not use
+        # this authenticated proxy. Native HTTP clients keep the proxy env.
         self.assertIn('https_proxy="$proxy_env" http_proxy="$proxy_env"', self.session)
         # PRoot remains a supported no-root fallback: absence of the proxy must
         # not turn into a mandatory token check there.

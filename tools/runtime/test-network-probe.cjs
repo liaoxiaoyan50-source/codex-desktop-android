@@ -220,7 +220,7 @@ test('proxy authentication also listens on a session and a future webContents', 
   }
 });
 
-test('proxy authentication pins the renderer session to the loopback endpoint', async () => {
+test('a chroot session is taken off Chromium proxy resolution', async () => {
   const calls = [];
   const session = {
     on() {},
@@ -233,7 +233,7 @@ test('proxy authentication pins the renderer session to the loopback endpoint', 
   };
   assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'a'.repeat(64) }), true);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, [{ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:4444', proxyBypassRules: '<-loopback>' }]);
+  assert.deepEqual(calls, [{ mode: 'direct' }]);
 });
 
 test('proxy authentication tolerates a wrapped session without setProxy', async () => {
@@ -247,7 +247,7 @@ test('proxy authentication tolerates a wrapped session without setProxy', async 
   assert.equal(installProxyAuthentication(electron, { CODEX_PHONE_CLIENT_COMPAT: '1', CODEX_NETWORK_PROXY: '127.0.0.1:4444', CODEX_NETWORK_PROXY_TOKEN: 'a'.repeat(64) }), true);
   await new Promise(resolve => setImmediate(resolve));
   let called;
-  listens[0]({}, {}, {}, { isProxy: true, host: '127.0.0.1', port: '4444' }, (...args) => { called = args; });
+  listens[0]({}, {}, {}, { isProxy: true, host: '127.0.0.1', port: 4444 }, (...args) => { called = args; });
   assert.deepEqual(called, ['codex', 'a'.repeat(64)]);
 });
 

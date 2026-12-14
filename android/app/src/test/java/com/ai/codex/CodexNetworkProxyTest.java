@@ -16,8 +16,11 @@ public final class CodexNetworkProxyTest {
         assertTrue(CodexNetworkProxy.isAllowedTarget("openai.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("api.openai.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("chatgpt.com", 443));
+        assertTrue(CodexNetworkProxy.isAllowedTarget("ab.chatgpt.com", 443));
+        assertTrue(CodexNetworkProxy.isAllowedTarget("chat.openai.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("persistent.oaistatic.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("statsig.com", 443));
+        assertTrue(CodexNetworkProxy.isAllowedTarget("statsig.anthropic.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("featuregates.org", 443));
         assertFalse(CodexNetworkProxy.isAllowedTarget("example.com", 443));
         assertFalse(CodexNetworkProxy.isAllowedTarget("api.openai.com.evil.test", 443));

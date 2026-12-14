@@ -33,8 +33,9 @@ public final class CodexNetworkProxy implements AutoCloseable {
     private static final int IDLE_TUNNEL_TIMEOUT_MS = 30 * 60 * 1000;
     private static final Set<String> ALLOWED = Collections.unmodifiableSet(new LinkedHashSet<>(
             java.util.Arrays.asList("openai.com", "api.openai.com", "chatgpt.com",
-                    "persistent.oaistatic.com", "oaisidekickupdates.blob.core.windows.net",
-                    "statsig.com", "featuregates.org")));
+                    "ab.chatgpt.com", "chat.openai.com", "persistent.oaistatic.com",
+                    "oaisidekickupdates.blob.core.windows.net", "statsig.com", "statsig.anthropic.com",
+                    "featuregates.org")));
     private final ServerSocket server;
     private final String token;
     private final ExecutorService workers = Executors.newFixedThreadPool(8, r -> {

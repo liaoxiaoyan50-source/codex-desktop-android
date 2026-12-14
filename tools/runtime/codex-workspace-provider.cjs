@@ -403,9 +403,11 @@ function installProxyAuthentication(electron, env = process.env) {
   for (const contents of electron.webContents?.getAllWebContents?.() ?? []) bindContents(contents);
   electron.app.on('web-contents-created', (_event, contents) => bindContents(contents));
 
-  // On Linux Electron may prefer the desktop proxy resolver (which logs that
-  // URL credentials are ignored) over the command-line switch. Pin the session
-  // to the same loopback endpoint so the login handler is actually reached.
+  // Chromium's Linux proxy resolver drops proxy authentication parameters and
+  // its CONNECT path closes the loopback tunnel before Electron's login event
+  // fires. A real chroot session can reach the network through the app's own
+  // network namespace, so take Chromium off proxy resolution entirely. Native
+  // CLI/git/Rust processes keep the authenticated HTTP proxy from their env.
   const pinned = new WeakSet();
   const pin = async session => {
     if (!session || pinned.has(session)) return;
@@ -415,19 +417,14 @@ function installProxyAuthentication(electron, env = process.env) {
         ? session.setProxy.bind(session)
         : undefined;
       if (typeof setProxy !== 'function') {
-        // Electron 26 wraps the Session object in this distribution; the
-        // command-line proxy switch still routes requests, and the login
-        // handlers above answer the 407 challenge. Do not fail startup solely
-        // because this optional session method is absent.
+        // Electron 26 wraps the Session object in this distribution. Without
+        // setProxy the old command-line proxy remains active; keep the login
+        // handler as a compatibility fallback rather than failing startup.
         console.error('[codex-proxy] optional session proxy pin unavailable');
         return;
       }
-      await setProxy({
-        mode: 'fixed_servers',
-        proxyRules: 'http://' + endpoint,
-        proxyBypassRules: '<-loopback>',
-      });
-      console.error('[codex-proxy] pinned fixed proxy');
+      await setProxy({ mode: 'direct' });
+      console.error('[codex-proxy] pinned direct Chromium routing');
     } catch (error) {
       console.error('[codex-proxy] session proxy pin failed: ' + (error?.message ?? error));
     }
