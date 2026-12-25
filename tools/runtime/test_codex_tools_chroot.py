@@ -72,7 +72,7 @@ class ChrootInvocationTest(unittest.TestCase):
         self.assertIn(str(self.guest), words)
         self.assertIn("/usr/bin/git", words)
 
-    def test_chroot_binds_only_fixed_mounts(self):
+    def test_chroot_binds_only_the_pre_created_files_mount(self):
         task = self.files / "projects/demo"
         task.mkdir(parents=True)
         args, _ = self.call_invocation(cwd=str(task), environment={})
@@ -81,15 +81,47 @@ class ChrootInvocationTest(unittest.TestCase):
         bind_word = [w for w in words if w.startswith("CODEX_EXTRA_BINDS=")]
         self.assertEqual(len(bind_word), 1)
         entries = bind_word[0].split("=", 1)[1].split(";")
-        self.assertEqual(entries, [
-            str(self.files) + ":" + str(self.files),
-            str(self.files.parent / "cache/x11") + ":/tmp",
-            str(self.files.parent / "cache/shm") + ":/dev/shm",
-        ])
-        # No per-task bind is created; the task directory is reached via the files bind.
+        # Only the app files tree is bound; /tmp and /dev live in the guest
+        # image or the host /dev, so binding them would mkdir on Android or
+        # pollute the X11 cache. No per-task bind is created either.
+        self.assertEqual(entries, [str(self.files) + ":" + str(self.files)])
         self.assertNotIn(str(task) + ":", bind_word[0])
+        self.assertNotIn("/dev/shm", bind_word[0])
+        self.assertNotIn("cache/x11", bind_word[0])
         # cwd passed to the inner shell's cd is the task directory.
         self.assertIn(str(task), words)
+
+    def test_tool_launch_uses_fast_restore_not_recursive_chown(self):
+        args, _ = self.call_invocation(environment={})
+        command = self.inner_command(args)
+        self.assertIn("CODEX_CHROOT_FAST_RESTORE=1", command)
+        launcher = (Path(__file__).resolve().parents[2]
+                    / "android/app/src/main/assets/chroot/codex-chroot.sh").read_text(encoding="utf-8")
+        # The fast flag must actually gate the recursive chown of guest home.
+        self.assertIn("CODEX_CHROOT_FAST_RESTORE", launcher)
+        self.assertIn('if [ "${CODEX_CHROOT_FAST_RESTORE:-0}" != "1" ]; then', launcher)
+
+    def test_bare_su_resolves_through_path(self):
+        # KernelSU su may not be stat-able from the app uid; execve("su")
+        # would raise ENOENT, so the entrypoint must use PATH lookup.
+        source = (Path(__file__).resolve().parent / "codex_tools.py").read_text(encoding="utf-8")
+        self.assertIn("os.execvpe(args[0], args, env)", source)
+        self.assertIn('os.sep not in args[0]', source)
+
+    def test_su_child_keeps_the_application_path_lookup_dirs(self):
+        _, env = self.call_invocation(environment={"PATH": "/product/bin:/system/bin"})
+        parts = env["PATH"].split(":")
+        # The app's own PATH entry is preserved and the standard Android
+        # directories are appended for bare "su" resolution.
+        self.assertIn("/product/bin", parts)
+        self.assertIn("/system/bin", parts)
+        self.assertIn("/system/xbin", parts)
+
+    def test_launcher_fast_restore_still_chowns_proc_mount_points(self):
+        launcher = (Path(__file__).resolve().parents[2]
+                    / "android/app/src/main/assets/chroot/codex-chroot.sh").read_text(encoding="utf-8")
+        # The cheap per-mount chown must remain unconditional.
+        self.assertIn('for directory in proc sys dev dev/pts apex; do', launcher)
 
     def test_java_pre_creates_bind_mount_points(self):
         java = (Path(__file__).resolve().parents[2]
@@ -115,8 +147,46 @@ class ChrootInvocationTest(unittest.TestCase):
     def test_outer_env_uses_android_host_path_not_guest_path(self):
         args, _ = self.call_invocation(environment={})
         command = self.inner_command(args)
-        self.assertIn("/system/bin/env 'CODEX_EXTRA_BINDS=", command)
-        self.assertNotIn("/usr/bin/env -u", command.split("CODEX_EXTRA_BINDS=", 1)[0])
+        self.assertTrue(command.startswith("/system/bin/env "), command[:80])
+        self.assertIn("CODEX_EXTRA_BINDS=", command.split(" /system/bin/sh ", 1)[0])
+        # /usr/bin/env exists only inside the guest; the outer env must be the
+        # Android host path.
+        self.assertNotIn("/usr/bin/env", command.split(" /system/bin/sh ", 1)[0])
+
+    def test_git_rename_mode_reaches_the_guest_environment(self):
+        args, _ = self.call_invocation(environment={})
+        command = self.inner_command(args)
+        self.assertIn("GIT_CONFIG_KEY_0=core.createObject", command)
+        self.assertIn("GIT_CONFIG_VALUE_0=rename", command)
+        self.assertIn("GIT_CONFIG_COUNT=1", command)
+
+    def test_published_loopback_proxy_is_forwarded_to_guest_tools(self):
+        proxy = self.files / "codex-tools" / "proxy.json"
+        proxy.parent.mkdir(parents=True, exist_ok=True)
+        proxy.write_text('{"endpoint":"127.0.0.1:41234"}\n', encoding="utf-8")
+        args, _ = self.call_invocation(environment={})
+        command = self.inner_command(args)
+        self.assertIn("HTTPS_PROXY=http://127.0.0.1:41234", command)
+        self.assertIn("HTTP_PROXY=http://127.0.0.1:41234", command)
+        self.assertIn("NO_PROXY=127.0.0.1,localhost", command)
+        self.assertNotIn("CODEX_NETWORK_PROXY_TOKEN", command)
+
+    def test_proxy_file_must_be_app_owned_loopback(self):
+        proxy = self.files / "codex-tools" / "proxy.json"
+        proxy.parent.mkdir(parents=True, exist_ok=True)
+        for bad in ('{"endpoint":"10.0.0.1:4444"}', '{"endpoint":"evil:80"}', 'not json'):
+            proxy.write_text(bad + "\n", encoding="utf-8")
+            args, _ = self.call_invocation(environment={})
+            self.assertNotIn("HTTPS_PROXY=", self.inner_command(args))
+        self.assertIsNone(self.installation.published_proxy_endpoint())
+
+    def test_desktop_session_publishes_and_clears_the_tool_proxy(self):
+        service = (Path(__file__).resolve().parents[2]
+                   / "android/app/src/main/java/com/termux/x11/CodexRuntimeService.java").read_text(encoding="utf-8")
+        self.assertIn("publishToolProxy(activeProxy.proxyUrl());", service)
+        self.assertIn("publishToolProxy(null);", service)
+        self.assertIn('new java.io.File(getFilesDir(), "codex-tools")', service)
+        self.assertIn('"proxy.json"', service)
 
     def test_proot_fallback_when_chroot_disabled(self):
         self.installation.prefer_chroot = False

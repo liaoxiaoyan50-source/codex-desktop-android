@@ -127,10 +127,15 @@ restore_ownership() {
     for directory in proc sys dev dev/pts apex; do
         [ -d "$root/$directory" ] && chown "$uid:$uid" "$root/$directory" 2>/dev/null || true
     done
-    # Only the mount points the guest may have written into.
-    for directory in tmp home; do
-        [ -d "$root/$directory" ] && chown -R "$uid:$uid" "$root/$directory" 2>/dev/null || true
-    done
+    # Only the mount points the guest may have written into. A per-command
+    # tool launch runs as the ordinary app uid, so its writes already carry
+    # that uid; the recursive pass would walk the whole downloaded workspace
+    # runtime on every git/node call. CODEX_CHROOT_FAST_RESTORE=1 skips it.
+    if [ "${CODEX_CHROOT_FAST_RESTORE:-0}" != "1" ]; then
+        for directory in tmp home; do
+            [ -d "$root/$directory" ] && chown -R "$uid:$uid" "$root/$directory" 2>/dev/null || true
+        done
+    fi
     # Detach this namespace'"'"'s mounts so a later walk sees plain directories.
     for target in proc sys dev/pts dev apex; do
         umount "$root/$target" 2>/dev/null || true

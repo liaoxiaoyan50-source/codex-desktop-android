@@ -191,6 +191,31 @@ class Installation:
     def use_chroot(self, env):
         return bool(self.prefer_chroot) and env.get("CODEX_CHROOT", "1") != "0"
 
+    def published_proxy_endpoint(self):
+        """Return the running desktop session's loopback proxy endpoint, if any.
+
+        The Android app process owns the proxy (it holds INTERNET); the chroot
+        guest cannot connect directly under its SELinux domain. Only a
+        loopback endpoint on this app's own 0600 state file is accepted.
+        """
+        path = self.files / "codex-tools" / "proxy.json"
+        try:
+            info = path.lstat()
+        except OSError:
+            return None
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_size > 4096):
+            return None
+        try:
+            value = read_json(path)
+        except (OSError, ValueError):
+            return None
+        endpoint = value.get("endpoint") if isinstance(value, dict) else None
+        if (not isinstance(endpoint, str)
+                or not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", endpoint)):
+            return None
+        return endpoint
+
     @staticmethod
     def su_executable():
         for candidate in ("/system/bin/su", "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su"):
@@ -211,11 +236,12 @@ class Installation:
         if not launcher.startswith("/") or "\0" in launcher or ".." in Path(launcher).parts:
             raise ValueError("Invalid chroot launcher")
         guest_cwd = os.path.realpath(cwd, strict=True)
-        binds = [
-            f"{self.files}:{self.files}",
-            f"{self.files.parent / 'cache/x11'}:/tmp",
-            f"{self.files.parent / 'cache/shm'}:/dev/shm",
-        ]
+        # Only the app-private files tree is bound: it is pre-created inside
+        # the guest root by the Android installer, so the chroot launcher
+        # never has to mkdir a mount point or touch its shared ledger. Guest
+        # /tmp is a writable 1777 directory inside the image; /dev is a bind of
+        # the host /dev, so binding a missing /dev/shm would mkdir on Android.
+        binds = [f"{self.files}:{self.files}"]
         clean_binds = []
         for entry in dict.fromkeys(binds):
             if ";" in entry or "\n" in entry or "\r" in entry or "\0" in entry:
@@ -223,18 +249,39 @@ class Installation:
             clean_binds.append(entry)
         # Pass guest environment through /usr/bin/env argv rather than
         # CODEX_GUEST_ENV, which the launcher splits on spaces.
-        inner = [
-            "/usr/bin/env", "-u", "LD_LIBRARY_PATH",
+        inner_environment = [
             "PATH=" + guest_path, "HOME=" + self.home, "USER=" + self.user,
             "LOGNAME=" + self.user, "SHELL=/bin/bash", "TMPDIR=/tmp",
             "LANG=" + env.get("LANG", "C.UTF-8"), "SAL_ENABLE_FILE_LOCKING=1",
+            # The explicit env list would otherwise drop the Git rename mode
+            # that invocation() added for Android's no-hardlink app data.
+            *(f"{key}={value}" for key, value in env.items()
+              if key.startswith("GIT_CONFIG_")),
             *(guest_environment or []),
+        ]
+        # The guest uid has no direct network under Android's per-app domain;
+        # the desktop session reaches the app's loopback proxy endpoint. Reuse
+        # that same endpoint for tool commands when the session published it.
+        endpoint = self.published_proxy_endpoint()
+        if endpoint:
+            proxy = "http://" + endpoint
+            inner_environment += ["HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy,
+                                  "https_proxy=" + proxy, "http_proxy=" + proxy,
+                                  "NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost"]
+        inner = [
+            "/usr/bin/env", "-u", "LD_LIBRARY_PATH", *inner_environment,
             "/bin/sh", "-c", 'cd -- "$1" && shift && exec "$@"',
             "codex-tool", guest_cwd, target, *arguments,
         ]
         # The outer env runs in Android's root shell, not inside the guest.
         privileged = ["/system/bin/env",
                       "CODEX_EXTRA_BINDS=" + ";".join(clean_binds),
+                      # Tool calls run as the ordinary app uid, so guest writes
+                      # stay owned by that uid. The launcher's recursive
+                      # chown -R of the whole guest home (hundreds of MB of
+                      # downloaded runtime) is only needed for the long-lived
+                      # desktop session, not per command.
+                      "CODEX_CHROOT_FAST_RESTORE=1",
                       "/system/bin/sh", launcher, str(self.guest),
                       self.ids.split(":")[0], self.home, "600", *inner]
         launch = [self.su_executable(), "-c",
@@ -243,7 +290,11 @@ class Installation:
                      if key not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PROOT_LOADER",
                                     "PROOT_LOADER_32", "PROOT_TMP_DIR", "PYTHONHOME",
                                     "PYTHONPATH", "CODEX_EXTRA_BINDS")}
-        clean_env["PATH"] = "/system/bin"
+        # Keep the app's PATH (KernelSU's su is usually resolved through it)
+        # and append the standard Android binary directories.
+        inherited_path = env.get("PATH", "")
+        fallbacks = "/system/bin:/system/xbin:/sbin:/debug_ramdisk:/vendor/bin:/product/bin"
+        clean_env["PATH"] = (inherited_path + ":" if inherited_path else "") + fallbacks
         clean_env["HOME"] = "/"
         return launch, clean_env
 
@@ -316,6 +367,10 @@ def main():
             import runpy
             compatibility = runpy.run_path(str(Path(__file__).with_name("proot_compat.py")))
             compatibility["configure"](args, env, installation.files, installation.proot_platform)
+        if os.sep not in args[0]:
+            # KernelSU's su may not be stat-able from the app uid; execvp-style
+            # PATH lookup is what the Java root channel already relies on.
+            os.execvpe(args[0], args, env)
         os.execve(args[0], args, env)
     if command == "status" and rest in ([], ["--logs"]):
         value = installation.status()

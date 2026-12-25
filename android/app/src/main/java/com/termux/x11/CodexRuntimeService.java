@@ -841,6 +841,7 @@ public final class CodexRuntimeService extends Service {
                     activeProxy = com.ai.codex.CodexNetworkProxy.start();
                     guestEnv.add("CODEX_NETWORK_PROXY=" + activeProxy.proxyUrl());
                     guestEnv.add("CODEX_NETWORK_PROXY_TOKEN=" + activeProxy.token());
+                    publishToolProxy(activeProxy.proxyUrl());
                     // Mark the real-chroot backend explicitly. The guest uses this
                     // only to avoid PRoot-specific Chromium workarounds and the
                     // PRoot-only automatic software-rendering downgrade.
@@ -942,6 +943,7 @@ public final class CodexRuntimeService extends Service {
                 report.finishWrite(output);
             } catch (Exception ignored) { if (output != null) report.failWrite(output); }
         } finally {
+            publishToolProxy(null);
             if (activeProxy != null) activeProxy.close();
             // Close this generation before waiting for Linux. Every transient
             // activation must also finish before workspaceClosed is published.
@@ -1042,5 +1044,28 @@ public final class CodexRuntimeService extends Service {
         endingRuntime.requestStop();
         workspaceClosed.thenRun(() -> mainHandler.post(() -> endingRuntime.shutdownAfterCleanup(
                 () -> android.os.Process.killProcess(android.os.Process.myPid()))));
+    }
+
+    /** Publish the loopback tool proxy endpoint for chroot local tools; null removes it. */
+    private void publishToolProxy(String endpoint) {
+        java.io.File directory = new java.io.File(getFilesDir(), "codex-tools");
+        java.io.File target = new java.io.File(directory, "proxy.json");
+        try {
+            if (endpoint == null) {
+                java.nio.file.Files.deleteIfExists(target.toPath());
+                return;
+            }
+            if (!directory.isDirectory() && !directory.mkdirs()) return;
+            byte[] bytes = ("{\"endpoint\":\"" + endpoint + "\"}\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            java.io.File temporary = new java.io.File(directory, ".proxy.json.tmp");
+            try (java.io.FileOutputStream output = new java.io.FileOutputStream(temporary)) {
+                output.write(bytes);
+            }
+            java.nio.file.Files.move(temporary.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (Exception ignored) {
+            // Tools fall back to a direct connection attempt when unavailable.
+        }
     }
 }
