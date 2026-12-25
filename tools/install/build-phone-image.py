@@ -86,6 +86,15 @@ def install_guest_sources(root):
     pulse.parent.mkdir(parents=True, exist_ok=True)
     pulse.write_bytes((ROOT / "config/pulseaudio/codex-pulse.pa").read_bytes().replace(b"\r\n", b"\n"))
     pulse.chmod(0o644)
+    # Enable the reviewed workspace adapter without forcing a private bundle:
+    # the client still resolves and installs its official ARM64 distribution,
+    # while the adapter rewrites launch paths for this Android guest.
+    provider = root / "usr/local/share/codex/workspace-runtime/provider.json"
+    provider.parent.mkdir(parents=True, exist_ok=True)
+    provider.write_bytes((b'{"schema":"codex.workspace-provider.v1",'
+                         b'"source":"official-catalog","targetPlatform":"linux",'
+                         b'"targetArch":"arm64"}\n'))
+    provider.chmod(0o644)
 
 
 def engine_inputs(args):

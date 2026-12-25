@@ -10,6 +10,34 @@
 
 extern char **environ;
 
+/* Extract the application id from an installed launcher path such as
+ * /data/app/~~<nonce>/<package>-<nonce>/lib/arm64/libcodex_tools_launcher.so.
+ * Android package ids never contain '-', so the component before "/lib/arm64/"
+ * is split at its first '-'. Returns 0 on success, -1 when the path has no
+ * recognizable installed APK layout. */
+static int installed_package(const char *executable, char *out, size_t capacity) {
+    static const char marker[] = "/lib/arm64/";
+    const char *lib = strstr(executable, marker);
+    if (lib == NULL || strncmp(executable, "/data/app/", 10) != 0) return -1;
+    const char *end = lib;
+    const char *start = end;
+    while (start > executable && start[-1] != '/') start--;
+    /* The package component must sit below the /data/app root itself, never
+     * directly under it: /data/app/lib/arm64/x.so is not an installed APK. */
+    if (start <= executable + 9 || start == end) return -1;
+    const char *dash = memchr(start, '-', (size_t)(end - start));
+    size_t length = dash != NULL ? (size_t)(dash - start) : (size_t)(end - start);
+    if (length == 0 || length >= capacity) return -1;
+    for (size_t i = 0; i < length; ++i) {
+        char c = start[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
+        if (!ok || (i == 0 && c == '.')) return -1;
+    }
+    memcpy(out, start, length);
+    out[length] = '\0';
+    return 0;
+}
+
 int main(int argc, char **argv) {
     static const char *names[] = {"codex-tools", "git", "make", "node", "npm", "npx",
                                   "gcc", "g++", "diff", "tar", "gzip", "xz",
@@ -33,9 +61,17 @@ int main(int argc, char **argv) {
     *slash = '\0';
     int size = snprintf(python, sizeof python, "%s/libcodex_python_cli.so", executable);
     if (size < 0 || (size_t)size >= sizeof python) return 71;
-    /* Android's per-user UID range is 100000; package identity is fixed by APK. */
+    /* Android's per-user UID range is 100000. The application id is NOT fixed:
+     * a co-installed build ships a different id and therefore a different
+     * private data directory, so derive it from this launcher's own installed
+     * APK path instead of assuming the upstream package name. */
+    char package[256];
+    if (installed_package(executable, package, sizeof package) != 0) {
+        fputs("codex: cannot identify the installed application id\n", stderr);
+        return 71;
+    }
     size = snprintf(script, sizeof script,
-        "/data/user/%u/com.ai.codex/files/codex-tools/codex_tools.py", (unsigned)getuid() / 100000);
+        "/data/user/%u/%s/files/codex-tools/codex_tools.py", (unsigned)getuid() / 100000, package);
     if (size < 0 || (size_t)size >= sizeof script) return 71;
     char **arguments = calloc((size_t)argc + 6, sizeof *arguments);
     if (!arguments) return 71;

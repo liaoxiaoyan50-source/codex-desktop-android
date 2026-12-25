@@ -46,8 +46,22 @@ public final class CodexLocalTools {
         config.put("guestHome", identity.home);
         config.put("guestUser", identity.user);
         config.put("guestIds", identity.prootIds());
+        config.put("packageName", context.getPackageName());
         config.put("versionCode", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode());
         config.put("prootPlatform", android.os.Build.FINGERPRINT);
+        // The chroot capability is the app's explicit root switch. Materialise the
+        // launcher now so local tools never depend on a desktop session having run.
+        boolean chroot = CodexChrootChannel.isAvailable(context);
+        File chrootLauncher = chroot ? CodexChrootChannel.installLauncher(context) : new File(files, "codex-chroot.sh");
+        config.put("preferChroot", chroot);
+        config.put("chrootLauncher", chrootLauncher.getPath());
+        if (chroot) {
+            // Fixed bind mount points for local tools. Creating them now under
+            // the app UID prevents root-owned directories or .codex-chroot-created
+            // ledger races inside the guest tree when chroot tools run.
+            String rel = files.getPath().replaceFirst("^/", "");
+            directory(guestRoot, rel, uid);
+        }
         write(new File(tools, "installation.json"), (config.toString(2) + "\n").getBytes(StandardCharsets.UTF_8), uid);
         String target = context.getApplicationInfo().nativeLibraryDir + "/libcodex_tools_launcher.so";
         if (!new File(target).isFile()) throw new IOException("Codex tool launcher is absent from the APK");
@@ -119,6 +133,12 @@ public final class CodexLocalTools {
         JSONObject bridge = new JSONObject().put("schema", "codex.android.bridge.v1").put("androidUid", uid)
             .put("httpUrl", "http://127.0.0.1:3090").put("httpToken", CodexDeviceHttp.token(context));
         write(new File(share, "android-bridge.json"), (bridge.toString() + "\n").getBytes(StandardCharsets.UTF_8), uid);
+        // Existing installations never re-extract the embedded image, so publish the
+        // official-catalog provider switch here as well as in the image builder.
+        File providerDir = directory(share, "workspace-runtime", uid);
+        write(new File(providerDir, "provider.json"),
+            ("{\"schema\":\"codex.workspace-provider.v1\",\"source\":\"official-catalog\"," +
+             "\"targetPlatform\":\"linux\",\"targetArch\":\"arm64\"}\n").getBytes(StandardCharsets.UTF_8), uid);
         // Plugin source is APK-owned and isolated from official plugin caches.
         File androidPlugin = directory(guestRoot, "usr/local/share/codex/plugins/codex-android", uid);
         installPluginAssets(context, guestRoot, "codex-android", "usr/local/share/codex/plugins/codex-android", uid);

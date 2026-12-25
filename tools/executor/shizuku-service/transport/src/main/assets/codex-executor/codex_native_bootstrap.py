@@ -218,11 +218,25 @@ def production_options(config, workspace, *, launch_origin="run-as"):
                               for grant in options["runtime"]]
     options["runtime"] = [*options["runtime"], {"path": str(native), "execute": True}]
     temporary = str(Path(workspace) / ".codex-tmp")
+    # The native shell has no inherited PATH from the desktop host. Expose the
+    # app-private launcher directory before the Bionic interpreter so the
+    # installed workspace-python3/workspace-node/pnpm entry points are visible
+    # to the model. PATH lookup is only a name-to-file step; the process owner
+    # still admits only its fixed executable map and never authorizes an
+    # arbitrary file from this directory.
+    codex_tools = DATA / "files/codex-tools/bin"
+    parent_path = str(codex_tools) + ":" + str(paths.runtime / "bin") + ":/system/bin"
     options["parentEnvironment"] = {"HOME": workspace, "TMPDIR": temporary,
-        "PATH": str(paths.runtime / "bin") + ":/system/bin", "SHELL": bash, "LANG": "C.UTF-8"}
+        "PATH": parent_path, "SHELL": bash, "LANG": "C.UTF-8"}
     info = {"cwd": path_uri(workspace), "userHomeDir": path_uri(workspace),
         "platformOs": "android", "shell": {"name": "bash", "path": bash},
-        "temporaryDirectories": [path_uri(temporary)], "tempDir": path_uri(temporary)}
+        "temporaryDirectories": [path_uri(temporary)], "tempDir": path_uri(temporary),
+        "path": parent_path,
+        "workspaceTools": {"directory": path_uri(codex_tools),
+            "python": path_uri(codex_tools / "workspace-python3"),
+            "node": path_uri(codex_tools / "workspace-node"),
+            "pnpm": path_uri(codex_tools / "pnpm"),
+            "git": path_uri(codex_tools / "git")}}
     return options, info, native
 
 

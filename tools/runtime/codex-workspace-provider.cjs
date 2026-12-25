@@ -98,7 +98,10 @@ async function validate(root, { execute = false } = {}) {
     const actual = crypto.createHash('sha256').update(await fsp.readFile(filename)).digest('hex');
     if (actual !== item.sha256) throw Error('Workspace dependency checksum differs: ' + item.path);
   }
-  if (execute) {
+  if (execute && local) {
+    // Only the local Codex compatibility distribution ships checks/* with its
+    // artifact_tool_v2/LibreOffice expectations. An official-catalog bundle is
+    // validated by its own official paths above and must not fail those checks.
     const environment = { ...process.env, PYTHONHOME: path.join(root, 'dependencies/python'),
       PYTHONPATH: '', PYTHONDONTWRITEBYTECODE: '1',
       PATH: [path.join(root, 'dependencies/node/bin'), path.join(root, 'dependencies/bin/fallback'),

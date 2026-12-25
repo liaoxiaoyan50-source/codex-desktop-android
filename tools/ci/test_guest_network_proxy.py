@@ -53,6 +53,28 @@ class GuestNetworkProxyTest(unittest.TestCase):
         self.assertNotIn(r"com\.ai\.codex\/files\/codex-tools$", provider)
         self.assertIn("path.resolve(config.filesDir, 'codex-tools')", provider)
 
+    def test_native_executor_exposes_android_workspace_tools(self):
+        bootstrap = (ROOT / "tools/executor/shizuku-service/transport/src/main/assets/codex-executor/codex_native_bootstrap.py").read_text(encoding="utf-8")
+        # The native shell must publish the app-private launcher directory and
+        # the workspace entry points it actually owns. Run89 device feedback
+        # showed the agent only saw the Bionic Python and /system/bin.
+        self.assertIn('files/codex-tools/bin', bootstrap)
+        self.assertIn('workspace-python3', bootstrap)
+        self.assertIn('workspace-node', bootstrap)
+
+    def test_tool_launcher_derives_the_installed_application_id(self):
+        launcher = (ROOT / "tools/runtime/codex-tools-launcher.c").read_text(encoding="utf-8")
+        # A co-installed build owns a different private data directory, so the
+        # launcher cannot hardcode the upstream package name.
+        self.assertNotIn('com.ai.codex/files/codex-tools/codex_tools.py', launcher)
+        self.assertIn('installed_package', launcher)
+        self.assertIn('/lib/arm64/', launcher)
+
+    def test_local_tools_accept_the_coinstalled_application_id(self):
+        tools = (ROOT / "tools/runtime/codex_tools.py").read_text(encoding="utf-8")
+        self.assertNotIn(r"/data/(?:data|user/[0-9]+)/com\.ai\.codex/files", tools)
+        self.assertIn('packageName', tools)
+
     def test_java_proxy_refuses_before_connecting(self):
         java = JAVA.read_text(encoding="utf-8")
         self.assertIn("isAllowedTarget", java)

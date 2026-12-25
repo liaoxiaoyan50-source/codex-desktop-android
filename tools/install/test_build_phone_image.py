@@ -27,6 +27,23 @@ class GuestSourceTests(unittest.TestCase):
             self.assertTrue((root / "usr/local/bin/codex-session").stat().st_mode & stat.S_IXUSR)
             self.assertEqual(list((root / "usr/local/share/codex").glob("**/auth.json")), [])
 
+    def test_fresh_image_enables_the_official_catalog_workspace_provider(self):
+        import json
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            builder.install_guest_sources(root)
+            descriptor = root / "usr/local/share/codex/workspace-runtime/provider.json"
+            info = descriptor.lstat()
+            self.assertTrue(stat.S_ISREG(info.st_mode))
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o644)
+            value = json.loads(descriptor.read_text(encoding="utf-8"))
+            self.assertEqual(value, {
+                "schema": "codex.workspace-provider.v1",
+                "source": "official-catalog",
+                "targetPlatform": "linux",
+                "targetArch": "arm64",
+            })
+
 
 if __name__ == "__main__":
     unittest.main()

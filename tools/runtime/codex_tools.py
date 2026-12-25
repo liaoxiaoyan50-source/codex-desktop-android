@@ -46,7 +46,12 @@ class Installation:
         if config.get("schema") != "codex.local-tools.v1" or config.get("uid") != os.getuid() or os.getuid() == 0:
             raise ValueError("Local tools require the ordinary Codex UID")
         self.files = Path(config["filesDir"]).resolve(strict=True)
-        if not re.fullmatch(r"/data/(?:data|user/[0-9]+)/com\.ai\.codex/files", str(self.files)):
+        package = config.get("packageName")
+        if (not isinstance(package, str)
+                or not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+", package)
+                or not re.fullmatch(
+                    rf"/data/(?:data|user/[0-9]+)/{re.escape(package)}/files",
+                    str(self.files))):
             raise ValueError("Unexpected application files directory")
         if self.files.stat().st_uid != os.getuid():
             raise ValueError("Application files owner differs")
@@ -67,6 +72,18 @@ class Installation:
         self.version = config["versionCode"]
         self.proot_platform = config.get("prootPlatform", "")
         self.workspace_runtime = self.home + "/.cache/codex-runtimes/codex-primary-runtime"
+        prefer_chroot = config.get("preferChroot", False)
+        if not isinstance(prefer_chroot, bool):
+            raise ValueError("preferChroot must be boolean")
+        self.prefer_chroot = prefer_chroot
+        launcher = Path(config.get("chrootLauncher", str(self.files / "codex-chroot.sh")))
+        if launcher != Path(str(launcher)) or ".." in launcher.parts or launcher.is_absolute() is False:
+            raise ValueError("Invalid chroot launcher path")
+        try:
+            launcher.resolve(strict=False).relative_to(self.files)
+        except ValueError as error:
+            raise ValueError("Chroot launcher must live inside app files") from error
+        self.chroot_launcher = launcher
 
     def tool_target(self, command):
         return COMMANDS[command].replace("@workspace", self.workspace_runtime)
@@ -147,6 +164,8 @@ class Installation:
         env["GIT_CONFIG_KEY_" + str(index)] = "core.createObject"
         env["GIT_CONFIG_VALUE_" + str(index)] = "rename"
         env["GIT_CONFIG_COUNT"] = str(index + 1)
+        if self.use_chroot(env):
+            return self.chroot_invocation(target, arguments, cwd, env, guest_path, guest_environment)
         env.update(LD_LIBRARY_PATH=str(self.files / "native") + ":" + str(self.native),
                    PROOT_LOADER=str(self.native / "libproot-loader.so"),
                    PROOT_LOADER_32=str(self.native / "libproot-loader32.so"),
@@ -168,6 +187,65 @@ class Installation:
                  "SAL_ENABLE_FILE_LOCKING=1",
                  *guest_environment, target, *arguments]
         return args, env
+
+    def use_chroot(self, env):
+        return bool(self.prefer_chroot) and env.get("CODEX_CHROOT", "1") != "0"
+
+    @staticmethod
+    def su_executable():
+        for candidate in ("/system/bin/su", "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su"):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        return "su"
+
+    def chroot_invocation(self, target, arguments, cwd, env, guest_path, guest_environment):
+        """Run the guest target through real chroot(2) via su and codex-chroot.sh.
+
+        Only fixed bind targets are used. The Android installer pre-creates
+        their mount points inside the guest root owned by the application UID,
+        so codex-chroot.sh never has to mkdir them or touch its shared
+        .codex-chroot-created ledger. cwd is verified to live under self.files.
+        """
+        import shlex
+        launcher = str(self.chroot_launcher)
+        if not launcher.startswith("/") or "\0" in launcher or ".." in Path(launcher).parts:
+            raise ValueError("Invalid chroot launcher")
+        guest_cwd = os.path.realpath(cwd, strict=True)
+        binds = [
+            f"{self.files}:{self.files}",
+            f"{self.files.parent / 'cache/x11'}:/tmp",
+            f"{self.files.parent / 'cache/shm'}:/dev/shm",
+        ]
+        clean_binds = []
+        for entry in dict.fromkeys(binds):
+            if ";" in entry or "\n" in entry or "\r" in entry or "\0" in entry:
+                raise ValueError("Unsafe bind path")
+            clean_binds.append(entry)
+        # Pass guest environment through /usr/bin/env argv rather than
+        # CODEX_GUEST_ENV, which the launcher splits on spaces.
+        inner = [
+            "/usr/bin/env", "-u", "LD_LIBRARY_PATH",
+            "PATH=" + guest_path, "HOME=" + self.home, "USER=" + self.user,
+            "LOGNAME=" + self.user, "SHELL=/bin/bash", "TMPDIR=/tmp",
+            "LANG=" + env.get("LANG", "C.UTF-8"), "SAL_ENABLE_FILE_LOCKING=1",
+            *(guest_environment or []),
+            "/bin/sh", "-c", 'cd -- "$1" && shift && exec "$@"',
+            "codex-tool", guest_cwd, target, *arguments,
+        ]
+        # The outer env runs in Android's root shell, not inside the guest.
+        privileged = ["/system/bin/env",
+                      "CODEX_EXTRA_BINDS=" + ";".join(clean_binds),
+                      "/system/bin/sh", launcher, str(self.guest),
+                      self.ids.split(":")[0], self.home, "600", *inner]
+        launch = [self.su_executable(), "-c",
+                  " ".join(shlex.quote(word) for word in privileged)]
+        clean_env = {key: value for key, value in env.items()
+                     if key not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PROOT_LOADER",
+                                    "PROOT_LOADER_32", "PROOT_TMP_DIR", "PYTHONHOME",
+                                    "PYTHONPATH", "CODEX_EXTRA_BINDS")}
+        clean_env["PATH"] = "/system/bin"
+        clean_env["HOME"] = "/"
+        return launch, clean_env
 
     def status(self):
         value = read_json(self.files / "native-executor-status.json")
@@ -195,7 +273,7 @@ class Installation:
                 "appProcessCount": len(processes), "processes": processes,
                 "countScope": "Current readable UID processes, including this diagnostic; not Android's global phantom-process count",
                 "tools": {name: {"guestPath": target, "physicalPath": self.physical(target),
-                                  "present": (self.guest / target.lstrip("/")).exists(), "abi": "GNU/Linux ARM64 through PRoot"}
+                                  "present": (self.guest / target.lstrip("/")).exists(), "abi": "GNU/Linux ARM64 through chroot" if self.prefer_chroot else "GNU/Linux ARM64 through PRoot"}
                           for name in COMMANDS for target in [self.tool_target(name)]}}
 
     def logs(self):
@@ -230,11 +308,14 @@ def main():
     command, *rest = arguments
     if command in COMMANDS:
         args, env = installation.invocation(command, rest)
-        # The APK deliberately starts Python with -I, which excludes this
-        # script's directory from sys.path. Load only our installed sibling.
-        import runpy
-        compatibility = runpy.run_path(str(Path(__file__).with_name("proot_compat.py")))
-        compatibility["configure"](args, env, installation.files, installation.proot_platform)
+        if args and Path(args[0]).name != "libproot.so":
+            pass
+        else:
+            # The APK deliberately starts Python with -I, which excludes this
+            # script's directory from sys.path. Load only our installed sibling.
+            import runpy
+            compatibility = runpy.run_path(str(Path(__file__).with_name("proot_compat.py")))
+            compatibility["configure"](args, env, installation.files, installation.proot_platform)
         os.execve(args[0], args, env)
     if command == "status" and rest in ([], ["--logs"]):
         value = installation.status()
