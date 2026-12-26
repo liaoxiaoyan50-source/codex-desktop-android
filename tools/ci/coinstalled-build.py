@@ -1016,7 +1016,7 @@ def verify():
     log("verify", json.dumps(report, indent=2))
 
 
-STAGES = {"recover": recover, "toolchain": toolchain, "build": build, "verify": verify}
+STAGES = {"recover": recover, "toolchain": toolchain, "base": build_base_image, "build": build, "verify": verify}
 
 
 def main():
