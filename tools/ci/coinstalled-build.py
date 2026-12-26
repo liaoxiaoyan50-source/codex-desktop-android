@@ -247,24 +247,39 @@ def prepare_official_client(version: str) -> None:
     if not bootstrap.is_file():
         fetch(repository + "latest/chatgpt_arm64.deb", bootstrap, limit=1024**3)
     control = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", str(bootstrap)])
-    key = None
+    candidates = []
     with tarfile.open(fileobj=io.BytesIO(control)) as archive:
         for entry in archive:
-            if not entry.isfile():
+            if not entry.isfile() or entry.size > 4 * 1024**2:
                 continue
             body = archive.extractfile(entry).read()
-            match = re.search(br"-----BEGIN PGP PUBLIC KEY BLOCK-----.*?-----END PGP PUBLIC KEY BLOCK-----", body, re.S)
-            if match:
-                key = match.group(0)
-                break
-    if key is None or len(key) > 8 * 1024**2:
-        raise SystemExit("Official desktop package lacks a repository signing key")
-    armored = official / "repository-key.asc"
-    armored.write_bytes(key)
+            candidates += re.findall(br"-----BEGIN PGP PUBLIC KEY BLOCK-----.*?-----END PGP PUBLIC KEY BLOCK-----", body, re.S)
+            for encoded in re.findall(br"(?:[A-Za-z0-9+/=]{40,}\s*){3,}", body):
+                try:
+                    decoded = base64.b64decode(b"".join(encoded.split()), validate=True)
+                except ValueError:
+                    continue
+                if decoded and (decoded[0] & 0x80 or b"-----BEGIN PGP PUBLIC KEY BLOCK-----" in decoded):
+                    candidates.append(decoded)
     gpg_home = official / "gpg-home"
     gpg_home.mkdir(exist_ok=True)
-    subprocess.run(["gpg", "--homedir", str(gpg_home), "--batch", "--yes", "--dearmor",
-                    "--output", str(official / "repository-key.gpg"), str(armored)], check=True)
+    key_path = None
+    for candidate in candidates:
+        armored = official / "repository-key.asc"
+        armored.write_bytes(candidate)
+        listing = subprocess.run(["gpg", "--homedir", str(gpg_home), "--batch", "--with-colons", "--show-keys", str(armored)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        fingerprints = [line.split(":")[9] for line in listing.stdout.splitlines() if line.startswith("fpr:")]
+        if fingerprints and fingerprints[0] == signer:
+            if b"-----BEGIN PGP PUBLIC KEY BLOCK-----" in candidate:
+                subprocess.run(["gpg", "--homedir", str(gpg_home), "--batch", "--yes", "--dearmor",
+                                "--output", str(official / "repository-key.gpg"), str(armored)], check=True)
+            else:
+                (official / "repository-key.gpg").write_bytes(candidate)
+            key_path = official / "repository-key.gpg"
+            break
+    if key_path is None:
+        raise SystemExit("Official desktop package lacks a repository signing key")
     inrelease = official / "InRelease"
     fetch(repository + "dists/stable/InRelease", inrelease, limit=4 * 1024**2)
     verified = subprocess.check_output(["gpgv", "--status-fd", "1",
