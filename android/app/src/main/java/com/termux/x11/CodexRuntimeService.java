@@ -888,14 +888,14 @@ public final class CodexRuntimeService extends Service {
             // minutes, so the deadline is renewed while the runtime transcript
             // keeps making observable progress; a stall still fails after 90s,
             // and a 15-minute ceiling bounds even a healthy long installation.
-            long windowDeadline = SystemClock.elapsedRealtime() + java.util.concurrent.TimeUnit.SECONDS.toMillis(90);
+            long windowDeadline = SystemClock.elapsedRealtime() + java.util.concurrent.TimeUnit.SECONDS.toMillis(300);
             long overallDeadline = SystemClock.elapsedRealtime() + java.util.concurrent.TimeUnit.MINUTES.toMillis(15);
             String lastTranscript = null;
             while (!clientReady.isDone()) {
                 String transcript = com.ai.codex.CodexStartupLog.readTail(runtimeLog);
                 if (transcript != null && !transcript.equals(lastTranscript)) {
                     lastTranscript = transcript;
-                    windowDeadline = SystemClock.elapsedRealtime() + java.util.concurrent.TimeUnit.SECONDS.toMillis(90);
+                    windowDeadline = SystemClock.elapsedRealtime() + java.util.concurrent.TimeUnit.SECONDS.toMillis(300);
                 }
                 mainHandler.post(() -> {
                     if (!destroyed && !stopping && runtime == executorRuntime

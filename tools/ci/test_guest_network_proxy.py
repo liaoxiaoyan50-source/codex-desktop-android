@@ -75,6 +75,14 @@ class GuestNetworkProxyTest(unittest.TestCase):
         self.assertNotIn(r"/data/(?:data|user/[0-9]+)/com\.ai\.codex/files", tools)
         self.assertIn('packageName', tools)
 
+    def test_proxy_allows_npm_and_pypi_package_origins(self):
+        java = JAVA.read_text(encoding="utf-8")
+        for origin in ('"registry.npmjs.org"', '"pypi.org"', '"files.pythonhosted.org"'):
+            self.assertIn(origin, java)
+        test = (ROOT / "android/app/src/test/java/com/ai/codex/CodexNetworkProxyTest.java").read_text(encoding="utf-8")
+        for origin in ('"registry.npmjs.org"', '"pypi.org"', '"files.pythonhosted.org"'):
+            self.assertIn(origin, test)
+
     def test_java_proxy_refuses_before_connecting(self):
         java = JAVA.read_text(encoding="utf-8")
         self.assertIn("isAllowedTarget", java)

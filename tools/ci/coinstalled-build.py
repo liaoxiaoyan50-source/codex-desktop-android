@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
+import urllib.parse
 import json
 import os
 from pathlib import Path
@@ -36,6 +38,9 @@ WORK = ROOT / "work" / "coinstall"
 PAYLOAD = WORK / "payload"
 OUT = WORK / "out"
 BASE_VERSION = "v85"
+# Upstream-reviewed desktop client; the coinstalled API uses the same signed
+# OpenAI ARM64 repository as the full upstream release.
+DESKTOP_VERSION = "26.1209.41427"
 # Pinned from the published asset digest; a different APK is refused.
 BASE_APK_SHA256 = "d07eec662cfac91486468610b7eea6f16cc96f1ea1c9ba841652c44cf695cf74"
 # The admission binary compiles against OpenSSL's headers. Both values are the
@@ -193,12 +198,107 @@ def extract_payload(apk: Path):
     if "libXlorie.so" not in libraries:
         raise SystemExit("Base APK lacks libXlorie.so")
     (PAYLOAD / "runtime-five" / "arm64-v8a" / "libXlorie.so").write_bytes(libraries["libXlorie.so"])
+    # Preserve the verified GNU engine and GPU payloads from the pinned base
+    # before the coinstalled image is rebuilt from the fresh Debian base.
+    engine = PAYLOAD / "executor-assets" / "gnu-engine"
+    if engine.is_dir():
+        shutil.copytree(engine, PAYLOAD / "gnu-engine-assets", dirs_exist_ok=True)
+    gpu_target = PAYLOAD / "payload-descriptors"
+    gpu_target.mkdir(parents=True, exist_ok=True)
+    gpu_archive = gpu_target / "gpu.tar.gz"
+    rootfs = PAYLOAD / "phone-image" / "phone-runtime" / "codex-phone-rootfs.tgz"
+    if rootfs.is_file():
+        with tarfile.open(rootfs, "r:gz") as source, tarfile.open(gpu_archive, "w:gz") as archive:
+            for item in source.getmembers():
+                if not item.name.startswith("./opt/codex-gpu"):
+                    continue
+                payload = source.extractfile(item).read() if item.isfile() else None
+                info = tarfile.TarInfo(item.name.removeprefix("./"))
+                info.type = item.type
+                info.mode = item.mode
+                info.size = len(payload or b"")
+                archive.addfile(info, io.BytesIO(payload) if payload is not None else None)
+        (WORK / "state.json").write_text(json.dumps({**json.loads((WORK / "state.json").read_text()),
+            "gpuSha256": digest(gpu_archive)}, indent=2) + "\n")
     log("recover", json.dumps({"assets": assets, "libraries": len(libraries),
                                "executorJni": len(needed), "imageFiles": image_members},
                               indent=2))
     if image_members == 0:
         raise SystemExit("Base APK carries no first-install image")
     return deployment
+
+
+def prepare_official_client(version: str) -> None:
+    """Acquire and authenticate the signed official ARM64 desktop package."""
+    import io
+    import tarfile
+    repository = "https://persistent.oaistatic.com/codex-app-prod/linux/deb/"
+    signer = "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"
+    official = WORK / "official-client"
+    official.mkdir(parents=True, exist_ok=True)
+    pinned_deb = official / "chatgpt_26.1209.41427_arm64.deb"
+    fetch(repository + "pool/main/c/chatgpt/chatgpt_26.1209.41427_arm64.deb", pinned_deb,
+          expected="5ec94c33be766d11005ff7b7928a9a947c08acc72c47bb7fff08c73b79c39b9b",
+          limit=600 * 1024**2)
+    bootstrap = pinned_deb
+    # Locate the public key inside the signed package control, then verify the
+    # signed InRelease and its ARM64 Packages index before selecting the deb.
+    control = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", str(bootstrap)])
+    key = None
+    with tarfile.open(fileobj=io.BytesIO(control)) as archive:
+        for entry in archive:
+            if not entry.isfile():
+                continue
+            body = archive.extractfile(entry).read()
+            match = re.search(br"-----BEGIN PGP PUBLIC KEY BLOCK-----.*?-----END PGP PUBLIC KEY BLOCK-----", body, re.S)
+            if match:
+                key = match.group(0)
+                break
+    if key is None or len(key) > 8 * 1024**2:
+        raise SystemExit("Official desktop package lacks a repository signing key")
+    armored = official / "repository-key.asc"
+    armored.write_bytes(key)
+    gpg_home = official / "gpg-home"
+    gpg_home.mkdir(exist_ok=True)
+    subprocess.run(["gpg", "--homedir", str(gpg_home), "--batch", "--yes", "--dearmor",
+                    "--output", str(official / "repository-key.gpg"), str(armored)], check=True)
+    inrelease = official / "InRelease"
+    fetch(repository + "dists/stable/InRelease", inrelease, limit=4 * 1024**2)
+    verified = subprocess.check_output(["gpgv", "--status-fd", "1",
+        "--keyring", str(official / "repository-key.gpg"), str(inrelease)], text=True)
+    if f"[GNUPG:] VALIDSIG {signer} " not in verified:
+        raise SystemExit("Unexpected official repository signer")
+    packages_name = "dists/stable/main/binary-arm64/Packages"
+    packages = fetch(repository + packages_name, official / "Packages.arm64", limit=16 * 1024**2)
+    binding = [hashlib.sha256(packages.read_bytes()).hexdigest(), str(packages.stat().st_size), packages_name]
+    signed = inrelease.read_text().split("SHA256:\n", 1)[1].split("SHA512:", 1)[0]
+    if not any(line.split() == binding for line in signed.splitlines()):
+        raise SystemExit("Official ARM64 package index is not bound by its signature")
+    record = {"Filename": bootstrap.name, "Size": "515044130",
+              "SHA256": "5ec94c33be766d11005ff7b7928a9a947c08acc72c47bb7fff08c73b79c39b9b",
+              "Version": DESKTOP_VERSION}
+    target = bootstrap
+    # Verify the ASAR adapter accepts the selected client before installing it.
+    extract = official / "extract"
+    if extract.exists():
+        shutil.rmtree(extract)
+    extract.mkdir()
+    run("official", ["dpkg-deb", "--extract", str(target), str(extract)])
+    run("official", [sys.executable, "-B", ROOT / "tools/runtime/install-workspace-provider.py",
+        "--asar", str(extract / "usr/lib/chatgpt/resources/app.asar"),
+        "--state", str(official / "adapter-check"), "--check"])
+    log("recover", "Authenticated official desktop: " + version)
+    # Stage the authenticated inputs for build-phone-image.py (which writes
+    # into its own fresh output directory).
+    staging = PAYLOAD / "official-client-staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    for name in ("InRelease", "repository-key.gpg", Path(record["Filename"]).name):
+        shutil.copy2(official / name, staging / name)
+    shutil.copy2(target, official / "official-client.deb")
+    meta = {"version": version, "sha256": record["SHA256"], "bytes": int(record["Size"])}
+    (official / "selected.json").write_text(json.dumps(meta, indent=2) + "\n")
 
 
 def recover():
@@ -213,6 +313,7 @@ def recover():
     apk = fetch(url, WORK / "base" / f"{version}.apk", expected=BASE_APK_SHA256)
     log("recover", "Base APK verified: " + BASE_APK_SHA256)
     extract_payload(apk)
+    prepare_official_client(DESKTOP_VERSION)
     # Reviewed sources replace the recovered ones before the id rewrite, so the
     # rewrite refreshes the manifest digests over the code that will ship.
     sync_source_assets()
@@ -233,6 +334,23 @@ def recover():
 
 
 # ------------------------------------------------------------------------- toolchain
+
+def build_base_image():
+    """Build a fresh Debian base with the reviewed core toolchain."""
+    run("debian-base", ["sudo", "env", "CODEX_APT_FORCE_IPV4=1", sys.executable, "-B",
+                        ROOT / "tools/install/build_rootfs.py", "build"])
+    manifest = json.loads((ROOT / "downloads/install/manifest.json").read_text())
+    archive = Path(manifest["rootfs"]["archive"])
+    if not archive.is_file() or digest(archive) != manifest["rootfs"]["sha256"]:
+        raise SystemExit("Fresh Debian base digest differs from its manifest")
+    descriptors = PAYLOAD / "payload-descriptors"
+    descriptors.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(archive, descriptors / "base.tar.gz")
+    state = json.loads((WORK / "state.json").read_text())
+    state["freshBaseSha256"] = manifest["rootfs"]["sha256"]
+    state["freshBaseBytes"] = manifest["rootfs"]["bytes"]
+    (WORK / "state.json").write_text(json.dumps(state, indent=2) + "\n")
+
 
 def toolchain():
     sdk = WORK / "android-sdk"
@@ -637,10 +755,57 @@ def build():
                        ANDROID_HOME=sdk, ANDROID_SDK_ROOT=sdk,
                        GRADLE_USER_HOME=str(WORK / "gradle-home"),
                        JAVA_HOME=os.environ["JAVA_HOME"])
+    # Optional, verified upstream Termux resources are carried in the APK for
+    # later opt-in; they are not wired into the default chroot launch path.
+    termux = WORK / "termux-assets"
+    if termux.is_dir():
+        destination = PAYLOAD / "executor-assets" / "termux-runtime"
+        destination.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(termux, destination, dirs_exist_ok=True)
     # Both installed entry points bake this build's package into themselves, so
     # they are rebuilt before packaging rather than reused from the published APK.
     build_python_cli(state["packageId"])
     build_bootstrap(state["packageId"])
+    # Rebuild the phone image from the fresh Debian base and the authenticated
+    # upstream-reviewed desktop client, while retaining v85's GNU engine.
+    fresh_base = PAYLOAD / "payload-descriptors" / "base.tar.gz"
+    state_build = WORK / "engine-state-pinned.json"
+    state_build.write_text(json.dumps({
+        "buildCompleted": True, "packageCompleted": True,
+        "build": str(PAYLOAD / "gnu-engine-assets"),
+        "package": str(PAYLOAD / "gnu-engine-assets" / "manifest.json"),
+        "packageSha256": digest(PAYLOAD / "gnu-engine-assets" / "manifest.json"),
+        "buildExitCode": 0,
+    }, indent=2))
+    image_out = PAYLOAD / "phone-image-new"
+    if image_out.exists():
+        shutil.rmtree(image_out)
+    image_out.parent.mkdir(parents=True, exist_ok=True)
+    run("image", ["sudo", sys.executable, "-B", ROOT / "tools/install/build-phone-image.py",
+        "--base", fresh_base, "--base-sha256", state["freshBaseSha256"],
+        "--gpu", PAYLOAD / "payload-descriptors" / "gpu.tar.gz",
+        "--gpu-sha256", state.get("gpuSha256", ""),
+        "--engine-state", state_build,
+        "--official-input", PAYLOAD / "official-client-staging",
+        "--pinned-reviewed-client",
+        "--output", image_out, "--embed-archive"])
+    run("image-chown", ["sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}", image_out])
+    old_image = PAYLOAD / "phone-image"
+    if old_image.exists():
+        shutil.rmtree(old_image)
+    shutil.move(image_out, old_image)
+    # Bind the rebuilt image's desktop and GNU payloads to the APK metadata:
+    # compute a deterministic uncompressed tar of usr/lib/chatgpt from the
+    # assembled rootfs image and write desktop-runtime.json + release descriptors.
+    runtime_dir = old_image / "phone-runtime"
+    release_path = runtime_dir / "release.json"
+    release = json.loads(release_path.read_text())
+    archive = runtime_dir / "codex-phone-rootfs.tar.gz"
+    subprocess.run(["sudo", "python3", "-B", str(ROOT / "tools/ci/image-payload-bind.py"),
+                    str(archive), str(runtime_dir / "inventory.json"), str(release_path),
+                    str(PAYLOAD / "gnu-engine-assets" / "manifest.json"),
+                    str(PAYLOAD / "payload-descriptors")], check=True)
+    run("image-chown2", ["sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}", old_image])
     command = [
         gradle, "-p", str(ROOT / "android"), "assembleRelease", "--no-daemon", "--stacktrace",
         "-PcodexVersionCode=9001",
@@ -812,6 +977,12 @@ def verify():
             "version": engine.get("version"),
             "sourceBase": engine.get("sourceBase"),
         }
+        report["optionalTermuxResources"] = {
+            "present": any(n.startswith("assets/executor-assets/termux-runtime/") for n in names),
+            "activeByDefault": False,
+        }
+        report["desktopVersion"] = desktop.get("version", DESKTOP_VERSION)
+        report["gnuEngineVersion"] = engine.get("version", "0.172.0")
 
     # The merged manifest is the authority for the installed package id.
     aapt2 = sdk / "build-tools" / BUILD_TOOLS / "aapt2"

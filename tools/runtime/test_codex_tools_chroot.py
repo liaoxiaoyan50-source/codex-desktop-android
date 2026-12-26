@@ -204,6 +204,39 @@ class ChrootInvocationTest(unittest.TestCase):
         self.assertIn('new java.io.File(getFilesDir(), "codex-tools")', service)
         self.assertIn('"proxy.json"', service)
 
+    def test_aliases_use_the_installed_application_id(self):
+        # Run93 workspace is /data/data/com.ai.codex.dev/files; hardcoding
+        # com.ai.codex meant aliases() returned only self.files and the
+        # /data/user/0/.../files alias never matched for chroot binds.
+        source = (Path(__file__).resolve().parent / "codex_tools.py").read_text(encoding="utf-8")
+        self.assertIn('package = self.files.parent.name', source)
+        self.assertIn('Path("/data/data") / package / "files"', source)
+        self.assertNotIn('"com.ai.codex/files"', source)
+        self.assertIn('binds = [f"{self.files}:{alias}" for alias in self.aliases()]', source)
+
+    def test_native_launcher_matches_truncated_executable_path(self):
+        # main() truncates /proc/self/exe at the last slash before calling
+        # installed_package(), so the marker cannot require a trailing slash.
+        launcher = (Path(__file__).resolve().parent / "codex-tools-launcher.c").read_text(encoding="utf-8")
+        self.assertIn('static const char marker[] = "/lib/arm64";', launcher)
+        self.assertNotIn('static const char marker[] = "/lib/arm64/";', launcher)
+        self.assertIn("*slash = '\\0';", launcher)
+
+    def test_core_debian_tool_aliases_are_declared(self):
+        source = (Path(__file__).resolve().parent / "codex_tools.py").read_text(encoding="utf-8")
+        for name in ('"python3": "/usr/bin/python3"', '"pip3": "/usr/bin/pip3"',
+                     '"rg": "/usr/bin/rg"', '"npm": "/usr/bin/npm"', '"npx": "/usr/bin/npx"'):
+            self.assertIn(name, source)
+        launcher = (Path(__file__).resolve().parent / "codex-tools-launcher.c").read_text(encoding="utf-8")
+        for name in ('"python3"', '"pip3"', '"rg"'):
+            self.assertIn(name, launcher)
+        java = (Path(__file__).resolve().parents[2]
+                / "android/app/src/main/java/com/ai/codex/CodexLocalTools.java").read_text(encoding="utf-8")
+        self.assertIn('"python3", "pip3", "rg"', java)
+        rootfs = (Path(__file__).resolve().parents[2] / "tools/install/build_rootfs.py").read_text(encoding="utf-8")
+        for package in ("python3-pip", "npm", "make", "poppler-utils", "ripgrep", "zip", "unzip"):
+            self.assertIn('"' + package + '"', rootfs)
+
     def test_proot_fallback_when_chroot_disabled(self):
         self.installation.prefer_chroot = False
         args, env = self.call_invocation(environment={})

@@ -58,7 +58,7 @@ public final class CodexLocalTools {
         write(new File(tools, "installation.json"), (config.toString(2) + "\n").getBytes(StandardCharsets.UTF_8), uid);
         String target = context.getApplicationInfo().nativeLibraryDir + "/libcodex_tools_launcher.so";
         if (!new File(target).isFile()) throw new IOException("Codex tool launcher is absent from the APK");
-        for (String name : new String[]{"codex-tools", "git", "make", "node", "npm", "npx", "gcc", "g++", "diff", "tar", "gzip", "xz",
+        for (String name : new String[]{"codex-tools", "git", "make", "python3", "pip3", "rg", "node", "npm", "npx", "gcc", "g++", "diff", "tar", "gzip", "xz",
                 "workspace-node", "workspace-python3", "pnpm", "pdftoppm", "pdftotext", "pdfinfo", "libreoffice",
                 "soffice", "heif-convert", "JxrDecApp"}) {
             File link = new File(bin, name);

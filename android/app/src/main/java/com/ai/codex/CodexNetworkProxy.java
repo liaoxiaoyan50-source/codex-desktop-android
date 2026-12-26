@@ -35,7 +35,8 @@ public final class CodexNetworkProxy implements AutoCloseable {
             java.util.Arrays.asList("openai.com", "api.openai.com", "chatgpt.com",
                     "ab.chatgpt.com", "chat.openai.com", "persistent.oaistatic.com",
                     "oaisidekickupdates.blob.core.windows.net", "statsig.com", "statsig.anthropic.com",
-                    "featuregates.org", "github.com")));
+                    "featuregates.org", "github.com", "registry.npmjs.org",
+                    "pypi.org", "files.pythonhosted.org")));
     private final ServerSocket server;
     private final String token;
     private final ExecutorService workers = Executors.newFixedThreadPool(8, r -> {

@@ -23,6 +23,9 @@ public final class CodexNetworkProxyTest {
         assertTrue(CodexNetworkProxy.isAllowedTarget("statsig.anthropic.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("github.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("featuregates.org", 443));
+        assertTrue(CodexNetworkProxy.isAllowedTarget("registry.npmjs.org", 443));
+        assertTrue(CodexNetworkProxy.isAllowedTarget("pypi.org", 443));
+        assertTrue(CodexNetworkProxy.isAllowedTarget("files.pythonhosted.org", 443));
         assertFalse(CodexNetworkProxy.isAllowedTarget("example.com", 443));
         assertFalse(CodexNetworkProxy.isAllowedTarget("api.openai.com.evil.test", 443));
         assertFalse(CodexNetworkProxy.isAllowedTarget("openai.com", 80));

@@ -77,6 +77,31 @@ def tree(directory):
         for item in directory.rglob('*')}
 
 
+class ChrootOnlyAdaptationTest(unittest.TestCase):
+    def test_reviewed_adaptations_never_emit_termux_runtime_rewrites(self):
+        import importlib.util
+        script = SCRIPT
+        spec = importlib.util.spec_from_file_location('workspace_adapter_check', script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        descriptor = module.KNOWN.get('50311be07a8acb64d398f860854641871a9581c2ecfd03d8c0ac63d3b87b2650')
+        self.assertIsNotNone(descriptor)
+        variants = list(module.adaptation_variants(descriptor))
+        self.assertTrue(variants)
+        for variant in variants:
+            self.assertFalse(variant.get('termux_runtime', True))
+            self.assertFalse(variant.get('project_paths', True))
+        # Every reviewed descriptor that declares Termux rewrites must emit
+        # chroot-only variants, including legacy fallback plans.
+        for sha, desc in module.KNOWN.items():
+            if not (desc.get('termuxRuntime') or desc.get('termuxProjectPaths')):
+                continue
+            variants = list(module.adaptation_variants(desc))
+            for variant in variants:
+                self.assertFalse(variant.get('termux_runtime', True))
+                self.assertFalse(variant.get('project_paths', True))
+
+
 @unittest.skipUnless(os.name == 'posix', 'Production helper requires POSIX file descriptors, locks and fsync')
 class WorkspaceAdapterTest(unittest.TestCase):
     def setUp(self):

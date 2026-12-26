@@ -7,7 +7,7 @@ import org.json.JSONObject;
  * recovery. A new boot is recognised by its identifier when the state is loaded.
  */
 public final class RuntimeRecoveryPolicy {
-    public static final long STABLE_WINDOW_MS = 90_000; // The actual client startup budget.
+    public static final long STABLE_WINDOW_MS = 90_000; // Crash recovery only, independent of window startup.
     private static final long FIRST_RETRY_MS = 1_618;
     private final String bootId;
     private boolean wanted;

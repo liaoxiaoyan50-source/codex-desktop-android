@@ -8,8 +8,8 @@ import java.nio.charset.StandardCharsets;
 
 /** A small file is used instead of cross-process SharedPreferences caching. */
 public final class CodexGraphics {
-    public static final String[] MODES = {"auto", "software", "hardware"};
-    public static final String[] LABELS = {"自动（推荐）", "兼容模式（软件渲染）", "加速模式（Zink / Turnip）"};
+    public static final String[] MODES = {"auto", "software", "hardware", "classic"};
+    public static final String[] LABELS = {"自动（推荐）", "兼容模式（软件渲染）", "加速模式（Zink / Turnip）", "经典加速（Zink / Turnip，无视频硬解）"};
     private CodexGraphics() {}
     public static String mode(Context context) {
         try {

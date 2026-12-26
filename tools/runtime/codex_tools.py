@@ -12,9 +12,9 @@ import sys
 
 COMMANDS = {
     "git": "/usr/bin/git", "make": "/usr/bin/make",
+    "python3": "/usr/bin/python3", "pip3": "/usr/bin/pip3", "rg": "/usr/bin/rg",
     "node": "/usr/lib/chatgpt/resources/cua_node/bin/node",
-    "npm": "/usr/lib/chatgpt/resources/cua_node/bin/npm",
-    "npx": "/usr/lib/chatgpt/resources/cua_node/bin/npx",
+    "npm": "/usr/bin/npm", "npx": "/usr/bin/npx",
     "gcc": "/usr/bin/gcc", "g++": "/usr/bin/g++",
     "diff": "/usr/bin/diff", "tar": "/usr/bin/tar",
     "gzip": "/usr/bin/gzip", "xz": "/usr/bin/xz",
@@ -105,8 +105,10 @@ class Installation:
         return str(self.guest / value.lstrip("/"))
 
     def aliases(self):
-        candidates = [self.files, Path("/data/data/com.ai.codex/files"),
-                      Path("/data/user") / str(os.getuid() // 100000) / "com.ai.codex/files"]
+        package = self.files.parent.name
+        candidates = [self.files,
+                      Path("/data/data") / package / "files",
+                      Path("/data/user") / str(os.getuid() // 100000) / package / "files"]
         result = []
         for path in candidates:
             if path not in result and path.exists() and os.path.samefile(path, self.files):
@@ -236,12 +238,10 @@ class Installation:
         if not launcher.startswith("/") or "\0" in launcher or ".." in Path(launcher).parts:
             raise ValueError("Invalid chroot launcher")
         guest_cwd = os.path.realpath(cwd, strict=True)
-        # Only the app-private files tree is bound: it is pre-created inside
-        # the guest root by the Android installer, so the chroot launcher
-        # never has to mkdir a mount point or touch its shared ledger. Guest
-        # /tmp is a writable 1777 directory inside the image; /dev is a bind of
-        # the host /dev, so binding a missing /dev/shm would mkdir on Android.
-        binds = [f"{self.files}:{self.files}"]
+        # Map the app-private files tree at every alias the task shell can use
+        # (/data/data/<pkg>/files and /data/user/0/<pkg>/files), so cd succeeds
+        # whichever spelling the native workspace chose.
+        binds = [f"{self.files}:{alias}" for alias in self.aliases()]
         clean_binds = []
         for entry in dict.fromkeys(binds):
             if ";" in entry or "\n" in entry or "\r" in entry or "\0" in entry:

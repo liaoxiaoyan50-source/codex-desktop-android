@@ -100,8 +100,8 @@ async function validate(root, { execute = false } = {}) {
   }
   if (execute && local) {
     // Only the local Codex compatibility distribution ships checks/* with its
-    // artifact_tool_v2/LibreOffice expectations. An official-catalog bundle is
-    // validated by its own official paths above and must not fail those checks.
+    // artifact_tool_v2/LibreOffice expectations; official-catalog bundles are
+    // validated by their own official paths above.
     const environment = { ...process.env, PYTHONHOME: path.join(root, 'dependencies/python'),
       PYTHONPATH: '', PYTHONDONTWRITEBYTECODE: '1',
       PATH: [path.join(root, 'dependencies/node/bin'), path.join(root, 'dependencies/bin/fallback'),
@@ -133,6 +133,9 @@ async function validate(root, { execute = false } = {}) {
 }
 
 function nativeInstructions(paths, options, original) {
+  if (process.env.CODEX_TERMUX === '1') {
+    return termuxEnvironmentInstructions();
+  }
   if (!selected()) return original(paths, options);
   const toolsDirectory = process.env.CODEX_TOOLS_DIR;
   if (typeof toolsDirectory !== 'string' ||
@@ -147,15 +150,123 @@ function nativeInstructions(paths, options, original) {
   const bin = path.join(config.filesDir, 'codex-tools/bin');
   return original({ ...paths, nodePath: path.join(bin, 'workspace-node'),
     pythonPath: path.join(bin, 'workspace-python3'), pnpmPath: path.join(bin, 'pnpm'),
-    gitPath: path.join(bin, 'git'), nodeModulesPath: physical(paths.nodeModulesPath),
+    gitPath: path.join(bin, 'git'), python3Path: path.join(bin, 'python3'),
+    nodeModulesPath: physical(paths.nodeModulesPath),
     pythonLibrariesPath: physical(paths.pythonLibrariesPath), overrideBinPath: bin, fallbackBinPath: bin }, options) +
-    '\n\nProvider: ' + (options?.bundleVersion?.startsWith('Codex-ARM64-') ?
-      'Codex Linux ARM64 compatibility distribution; portable OpenAI libraries with real ARM64 engines and native modules. ' :
-      'OpenAI Linux ARM64 bundle, acquired from the configured official source and execution-checked on Codex. ') +
+    '\n\nProvider: Codex Linux ARM64 compatibility distribution. ' +
     'The executable launchers enter the app-private Debian environment under the ordinary Android application UID. ' +
-    'Use the physical task directory as cwd. The default Python command remains Android Python; use workspace-python3 for these bundled libraries. ' +
-    'LibreOffice, Poppler and image conversion tools are also in the launcher directory. ' +
-    'These dependency launchers use the ordinary Android application UID. Device Root operations use the separately authorized Android device bridge.';
+    'Use the physical task directory as cwd. python3, pip3, rg, npm, make, pdfinfo, pdftoppm and workspace-* commands are available in codex-tools/bin. ' +
+    'Device Root operations use the separately authorized Android device bridge.';
+}
+
+const TERMUX_INSTRUCTIONS_START = '<codex_android_termux_environment>';
+const TERMUX_INSTRUCTIONS_END = '</codex_android_termux_environment>';
+
+function termuxEnvironmentInstructions(env = process.env) {
+  const prefix = env.CODEX_TERMUX_PREFIX;
+  if (typeof prefix !== 'string' || !/^\/data\/(?:data|user\/\d+)\/[A-Za-z0-9_.]+\/env\/usr$/.test(prefix))
+    throw Error('The embedded Termux prefix is unavailable');
+  return `${TERMUX_INSTRUCTIONS_START}\n` +
+    'Project commands run in the embedded Android Termux environment under the ordinary application UID.\n' +
+    `PREFIX=${prefix}. Shell: ${prefix}/bin/bash. Package manager: ${prefix}/bin/pkg (${prefix}/bin/apt-get).\n` +
+    `Node.js: ${prefix}/bin/node. Python: ${prefix}/bin/python3. Git: ${prefix}/bin/git. Search: ${prefix}/bin/rg.\n` +
+    'This is the Termux embedded in this Codex app; access to a separate com.termux app is unnecessary. ' +
+    'HOME, CODEX_HOME, and script files may be stored under files/debian; their location does not change the command runtime. ' +
+    'The env/tmp directory belongs to embedded Termux. Use the physical project directory as cwd.\n' +
+    'Before installing dependencies or choosing a build toolchain, check PREFIX, command -v, and tool versions. ' +
+    'Use Android/Termux-compatible native dependencies; a Linux ARM64 glibc binary is not automatically compatible with Android/Bionic. ' +
+    'Diagnose package or build failures in Termux before considering another environment.\n' +
+    'Debian/PRoot hosts the desktop interface. Do not enter it, install project dependencies there, or invoke a PRoot wrapper ' +
+    'unless the user explicitly requests Debian execution. Do not infer Debian execution merely from HOME or a storage path. ' +
+    'Include these runtime facts and rules in delegated tasks; child agents use the same embedded Termux runtime. ' +
+    'Device Root operations use the separately authorized Android bridge.\n' + TERMUX_INSTRUCTIONS_END;
+}
+
+function appendTermuxEnvironment(instructions, env) {
+  // Refresh our own section without accumulating stale prefixes on resume/fork.
+  // Everything outside this managed section remains the caller's instructions.
+  const section = /<codex_android_termux_environment>[\s\S]*?<\/codex_android_termux_environment>/g;
+  const current = termuxEnvironmentInstructions(env);
+  let refreshed = false;
+  const result = instructions.replace(section, () => {
+    if (refreshed) return '';
+    refreshed = true;
+    return current;
+  });
+  return refreshed ? result : (instructions ? instructions + '\n\n' : '') + current;
+}
+
+function termuxRuntimePaths(paths, options) {
+  // Both the browser and artifact MCPs launch the desktop GNU REPL. Newer
+  // desktop resolvers pass options, older adapters pass the environment itself.
+  // Keep this boundary compatible with already adapted app.asar installations.
+  const env = options?.env ?? (options?.CODEX_TERMUX != null ? options : process.env);
+  if (env.CODEX_TERMUX !== '1') return paths;
+  return { ...paths, nodeReplPath: null, nodeReplPathSource: 'termux-native' };
+}
+
+// Translate only Android's primary-storage aliases at the local desktop
+// request-preparation boundary. Do not resolve user-created symlinks or alter
+// tool input, approval decisions, saved chats, or remote-host requests.
+function termuxProjectParams(method, params, hostConfig, env = process.env) {
+  if (env.CODEX_TERMUX !== '1' || hostConfig?.kind !== 'local' || !params ||
+      !['thread/start', 'thread/resume', 'thread/fork', 'turn/start', 'turn/steer'].includes(method)) return params;
+  const storage = env.CODEX_TERMUX_SHARED_STORAGE;
+  if (typeof storage !== 'string' || !/^\/storage\/emulated\/\d+$/.test(storage)) return params;
+  const physical = value => {
+    if (typeof value !== 'string') return value;
+    for (const alias of ['/sdcard', '/storage/self/primary']) {
+      if (value === alias || value.startsWith(alias + '/')) return storage + value.slice(alias.length);
+    }
+    return value;
+  };
+  const roots = values => Array.isArray(values) ? values.map(physical) : values;
+  const result = { ...params };
+  if (typeof params.cwd === 'string') result.cwd = physical(params.cwd);
+  if (params.sandboxPolicy?.type === 'workspaceWrite') {
+    result.sandboxPolicy = { ...params.sandboxPolicy };
+    if (Array.isArray(params.sandboxPolicy.writableRoots))
+      result.sandboxPolicy.writableRoots = roots(params.sandboxPolicy.writableRoots);
+  }
+  if (params.config && typeof params.config === 'object' && !Array.isArray(params.config)) {
+    const config = result.config = { ...params.config };
+    const key = 'sandbox_workspace_write.writable_roots';
+    if (Array.isArray(config[key])) config[key] = roots(config[key]);
+    if (Array.isArray(config.sandbox_workspace_write?.writable_roots))
+      config.sandbox_workspace_write = { ...config.sandbox_workspace_write,
+        writable_roots: roots(config.sandbox_workspace_write.writable_roots) };
+  }
+  return result;
+}
+
+// Run after the desktop has finished preparing its real outgoing request.
+// Thread instructions persist in the native backend and are inherited by child
+// configs. Never add unsupported developerInstructions fields to turn requests.
+function termuxRequestParams(method, params, hostConfig, env = process.env) {
+  if (params?.deferredEnvironment === true || (Array.isArray(params?.environments) && params.environments.length)) return params;
+  const normalized = termuxProjectParams(method, params, hostConfig, env);
+  if (env.CODEX_TERMUX !== '1' || hostConfig?.kind !== 'local' || !params ||
+      !['thread/start', 'thread/resume', 'thread/fork', 'turn/start', 'turn/steer'].includes(method)) return normalized;
+  if (method === 'turn/start' || method === 'turn/steer') {
+    // Native resume can retain the developer message already saved in history.
+    // The desktop builds a complete application-context map (including client
+    // time) for ordinary turns, so merge our live runtime facts into that map.
+    // Omitted/null context means "keep the current set" in the upstream
+    // protocol: preserve that meaning rather than replacing it with just ours.
+    const context = params.additionalContext;
+    if (!context || typeof context !== 'object' || Array.isArray(context)) return normalized;
+    return { ...normalized, additionalContext: { ...context,
+      codex_android_termux_environment: { kind: 'application', value: termuxEnvironmentInstructions(env) } } };
+  }
+  if (typeof params.developerInstructions === 'string')
+    return { ...normalized, developerInstructions: appendTermuxEnvironment(params.developerInstructions, env) };
+  if (method === 'thread/start' && params.developerInstructions == null) {
+    const configured = params.config?.developer_instructions;
+    return { ...normalized, developerInstructions: appendTermuxEnvironment(typeof configured === 'string' ? configured : '', env) };
+  }
+  // Missing instructions on a background resume/fork mean "inherit". Replacing
+  // them with just our section would discard the existing desktop/user context.
+  return normalized;
 }
 
 function integrate(original) {
@@ -186,7 +297,7 @@ function integrate(original) {
       copyArchive(url, args[0], args[1], args[2], readConfig()) : original.downloadFile(url, ...args),
     validatePaths: async options => {
       const paths = await original.validatePaths(options);
-      if (selected({ platform: options.targetPlatform, arch: process.arch })) {
+      if (process.env.CODEX_TERMUX !== '1' && selected({ platform: options.targetPlatform, arch: process.arch })) {
         const staging = path.basename(path.dirname(options.runtimeRoot)) === 'payload' &&
           path.basename(path.dirname(path.dirname(options.runtimeRoot))).startsWith('codex-runtime-install-');
         await validate(options.runtimeRoot, { execute: staging });
@@ -195,6 +306,7 @@ function integrate(original) {
     },
     diagnose: async options => {
       const result = await original.diagnose(options);
+      if (process.env.CODEX_TERMUX === '1') return result;
       if (!result.installed) return result;
       const root = options?.runtimeRoot ?? path.join(options?.installRoot ?? path.join(os.homedir(), '.cache/codex-runtimes'), 'codex-primary-runtime');
       try { await validate(root, { execute: true }); return result; }
@@ -204,64 +316,11 @@ function integrate(original) {
   };
 }
 
-// The reviewed clients probe network requirements/configuration before
-// creating its task connection. That short-lived probe must not acquire and
-// close the task executor's one-shot native bootstrap. Only that fixed probe
-// function receives this adapter (26.1016: Qc; 26.1021: xl, the dedicated
-// --print-startup-config runner); ordinary task transports are unchanged.
-function integrateNetworkProbe(original, runtime = {}) {
-  const platform = runtime.platform ?? process.platform;
-  const arch = runtime.arch ?? process.arch;
-  const verifyExecutable = runtime.verifyExecutable ?? (filename => {
-    if (!fs.lstatSync(filename).isFile()) throw Error('Official configuration probe is not a regular executable');
-    fs.accessSync(filename, fs.constants.X_OK);
-  });
-  return function (options, ...args) {
-    const env = options?.env;
-    if (platform !== 'linux' || !['arm64', 'aarch64'].includes(arch) ||
-        env?.CODEX_PHONE_CLIENT_COMPAT !== '1' || !env.CODEX_NATIVE_BOOTSTRAP ||
-        options.executablePath !== '/usr/local/bin/codex-native') {
-      return original.call(this, options, ...args);
-    }
-    if (options.spawnCommand != null || options.spawnArgs != null || options.wslDistro != null)
-      throw Error('Unsupported startup configuration probe transport');
-    const desktop = env.CODEX_PHONE_DESKTOP_DIR;
-    if (desktop !== undefined && desktop !== '/usr/lib/chatgpt' &&
-        !/^\/usr\/local\/lib\/codex\/desktops\/[0-9]{2}\.[0-9]{4}\.[0-9]{4,6}-[a-f0-9]{16}$/.test(desktop))
-      throw Error('Invalid installed desktop directory');
-    const executablePath = path.posix.join(desktop ?? '/usr/lib/chatgpt', 'resources/codex');
-    verifyExecutable(executablePath);
-    // Preserve the real CLI options, configuration layers, auth policy and
-    // environment. The bundled official program has no Codex native-session
-    // extension. The original probe reads startup configuration/requirements
-    // and optionally performs its existing policy-directed sign-out.
-    return original.call(this, { ...options, executablePath }, ...args);
-  };
-}
-
-// 26.1103 resolves a launch specification before its dedicated startup runner.
-// Adapt only the fixed print-config probe after the official resolver succeeds.
-function integrateStartupTransportResolver(original, runtime = {}) {
-  const selectProbe = integrateNetworkProbe(value => value, runtime);
-  return async function (options, ...args) {
-    const result = await original.call(this, options, ...args);
-    if (!result || options?.startupCommand?.args?.[0] !== '--print-startup-config') return result;
-    return selectProbe(result);
-  };
-}
-
 // The desktop onboarding mode also controls geometry, independently of the
-// rendered route. Rewriting it to 'app' looked harmless, but the client derives
-// the onboarding route element from the same value:
-//
-//   let i = "onboarding" !== t.mode ? null : <Welcome ...>
-//
-// so forcing 'app' set that element to null and the client rendered an empty
-// page at "/" -- an app that opened to a black screen. Geometry must therefore
-// be adjusted without touching mode: the hook leaves the object untouched and
-// the phone build keeps the client's own window sizing.
-function phoneWindowMode(value, _env = process.env) {
-  return value;
+// rendered route. Keep login/welcome content but use normal window geometry.
+function phoneWindowMode(value, env = process.env) {
+  return env.CODEX_PHONE_CLIENT_COMPAT === '1' && value?.mode === 'onboarding' ?
+    { ...value, mode: 'app' } : value;
 }
 
 // Enter Electron's own fullscreen mode (the F11 menu role), once per main window.
@@ -333,6 +392,7 @@ function installPhoneFullscreen(electron, env = process.env) {
   return true;
 }
 
+
 // Chromium ignores credentials embedded in a --proxy-server URL. The launch
 // arguments and HTTP(S)_PROXY values carry only the loopback endpoint; supply
 // this launch's token when Chromium raises the proxy's Basic challenge.
@@ -345,47 +405,23 @@ function installProxyAuthentication(electron, env = process.env) {
   const installed = Symbol.for('codex.proxyAuthentication.v3');
   if (electron.app[installed]) return true;
   electron.app[installed] = true;
-
-  // Electron 159 can report a proxy challenge whose `host` is the target site
-  // (for example chatgpt.com:443), not this launch's loopback proxy. The app
-  // only installs one trusted proxy for this guest, so an `isProxy` challenge
-  // from that proxy must be answered regardless of the reported host. Keep a
-  // header fallback for Electron revisions that omit `isProxy` on proxy auth.
   const hasProxyChallenge = details => {
     const headers = details?.responseHeaders;
     if (!headers || typeof headers !== 'object') return false;
     return Object.keys(headers).some(name => name.toLowerCase() === 'proxy-authenticate');
   };
   const answered = new WeakSet();
-  const safe = value => typeof value === 'string' || typeof value === 'number' ? String(value).slice(0, 80) : '';
-  // Record every callback, answered or not. Run84 and Run85 logs showed zero
-  // answered challenges and no other trace, which left "Chromium never emitted
-  // the event" indistinguishable from "the handler refused it". This changes
-  // observability only: the decision below is unchanged.
-  const answer = (event, _webContents, details, authInfo, callback) => {
-    const usable = Boolean(authInfo) && typeof callback === 'function';
-    const headerChallenge = hasProxyChallenge(details);
-    const proxy = authInfo?.isProxy === true;
-    console.error('[codex-proxy] observed auth challenge host=' + safe(authInfo?.host) +
-      ' port=' + safe(authInfo?.port) + ' scheme=' + safe(authInfo?.scheme) +
-      ' reportedProxy=' + String(authInfo?.isProxy) +
-      ' headerChallenge=' + String(headerChallenge) + ' usable=' + String(usable));
-    if (!usable) return false;
-    if (!proxy && !headerChallenge) return false;
+  const answer = (_event, _webContents, details, authInfo, callback) => {
+    if (!authInfo || typeof callback !== 'function') return false;
+    if (authInfo.isProxy !== true && !hasProxyChallenge(details)) return false;
     if (answered.has(callback)) return true;
     answered.add(callback);
-    if (event && typeof event.preventDefault === 'function') event.preventDefault();
-    console.error('[codex-proxy] answering proxy challenge host=' + safe(authInfo.host) +
-      ' port=' + safe(authInfo.port) + ' scheme=' + safe(authInfo.scheme) +
-      ' reportedProxy=' + String(authInfo.isProxy));
     callback('codex', token);
     return true;
   };
   const login = (event, webContents, details, authInfo, callback) =>
     answer(event, webContents, details, authInfo, callback);
-
   electron.app.on('login', login);
-
   const sessions = new WeakSet();
   const contentsBound = new WeakSet();
   const attachSession = session => {
@@ -398,57 +434,23 @@ function installProxyAuthentication(electron, env = process.env) {
     attachSession(contents.session);
     if (!contentsBound.has(contents) && typeof contents.on === 'function') {
       contentsBound.add(contents);
-      contents.on('login', login);
+      contents.on('did-create-window', child => bindContents(child.webContents));
     }
   };
-
-  attachSession(electron.session?.defaultSession);
-  for (const contents of electron.webContents?.getAllWebContents?.() ?? []) bindContents(contents);
-  electron.app.on('web-contents-created', (_event, contents) => bindContents(contents));
-
-  // Chromium's Linux proxy resolver drops proxy authentication parameters and
-  // its CONNECT path does not emit Electron's login event for a bare 407. Keep
-  // the loopback endpoint (the chroot guest cannot connect directly), but let
-  // the proxy admit CONNECT on the loopback trust boundary. The allow-list in
-  // AndroidCodexNetworkProxy remains the outbound security boundary.
-  const pinned = new WeakSet();
-  const pin = async session => {
-    if (!session || pinned.has(session)) return;
-    pinned.add(session);
-    try {
-      const setProxy = typeof session.setProxy === 'function'
-        ? session.setProxy.bind(session)
-        : undefined;
-      if (typeof setProxy !== 'function') {
-        // Electron 26 wraps the Session object in this distribution; the
-        // command-line proxy switch still routes requests.
-        console.error('[codex-proxy] optional session proxy pin unavailable');
-        return;
-      }
-      await setProxy({
-        mode: 'fixed_servers',
-        proxyRules: 'http://' + endpoint,
-        proxyBypassRules: '<-loopback>',
-      });
-      console.error('[codex-proxy] pinned fixed proxy');
-    } catch (error) {
-      console.error('[codex-proxy] session proxy pin failed: ' + (error?.message ?? error));
-    }
+  electron.app.on('browser-window-created', (_event, window) => bindContents(window?.webContents));
+  const existing = () => {
+    if (typeof electron.BrowserWindow?.getAllWindows === 'function')
+      electron.BrowserWindow.getAllWindows().forEach(window => bindContents(window.webContents));
   };
-  const pinAll = () => {
-    if (electron.session?.defaultSession) pin(electron.session.defaultSession);
-    for (const contents of electron.webContents?.getAllWebContents?.() ?? []) pin(contents.session);
-  };
-  if (electron.app.isReady?.()) pinAll();
-  else if (typeof electron.app.once === 'function') electron.app.once('ready', pinAll);
-  electron.app.on('web-contents-created', (_event, contents) => pin(contents?.session));
+  if (electron.app.isReady()) existing(); else electron.app.once('ready', existing);
   return true;
 }
 
 if (process.versions.electron && process.type === 'browser' && process.env.CODEX_PHONE_CLIENT_COMPAT === '1') {
-  const electron = require('electron');
-  installPhoneFullscreen(electron);
-  installProxyAuthentication(electron);
+  installPhoneFullscreen(require('electron'));
+  installProxyAuthentication(require('electron'));
 }
 
-module.exports = { integrate, integrateNetworkProbe, integrateStartupTransportResolver, installPhoneFullscreen, installProxyAuthentication, phoneWindowMode, readConfig, manifest, copyArchive, validate, officialUrl };
+// Keep the existing ASAR adapter's entry point and reviewed bytes unchanged.
+// Older installed adaptations receive the same complete request preparation.
+module.exports = { integrate, installPhoneFullscreen, installProxyAuthentication, phoneWindowMode, termuxRuntimePaths, termuxProjectParams: termuxRequestParams, termuxRequestParams, termuxEnvironmentInstructions, readConfig, manifest, copyArchive, validate, officialUrl };

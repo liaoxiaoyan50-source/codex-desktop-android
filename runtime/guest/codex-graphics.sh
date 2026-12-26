@@ -9,7 +9,7 @@ codex_select_graphics() {
     local -a hardware_env
     mkdir -p "$state"
     : > "$state/codex-gpu-probe.log"
-    case "$requested" in auto|software|hardware) ;; *) echo "Unknown graphics mode: $requested" >&2; return 1 ;; esac
+    case "$requested" in auto|software|hardware|classic) ;; *) echo "Unknown graphics mode: $requested" >&2; return 1 ;; esac
     # Chromium and Mesa report offscreen success while failing to present a
     # real window on the Android KGSL path. Auto therefore means the safe
     # compatibility path on this client; explicit acceleration remains
@@ -31,6 +31,9 @@ codex_select_graphics() {
     done
     unset VK_DRIVER_FILES VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_ALWAYS_SOFTWARE
     export LD_LIBRARY_PATH="$library_path"
+    # Classic selects the same Zink/Turnip presentation path as hardware;
+    # this branch has no Termux:VA video decoding to disable.
+    if [[ "$requested" == classic ]]; then requested=hardware; fi
     if [[ "$requested" != software ]]; then
         reason="KGSL device or required acceleration libraries unavailable"
         local device=${CODEX_KGSL_DEVICE:-/dev/kgsl-3d0}

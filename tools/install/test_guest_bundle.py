@@ -73,7 +73,7 @@ class BundleTests(unittest.TestCase):
         launcher = session.index(b'"$client_launcher"')
         self.assertLess(session.index(b"codex_agent_context.py"), launcher)
         self.assertIn(b"--clear-global-instructions-once", session)
-        self.assertIn(b'--proxy-server="${CODEX_NETWORK_PROXY}"', session)
+        self.assertIn(b'--proxy-server="http://${CODEX_NETWORK_PROXY}"', session)
         self.assertIn("payload/usr/local/lib/codex/codex_agent_context.py", files)
         self.assertNotIn("payload/home/codex/.codex/AGENTS.md", files)
 
