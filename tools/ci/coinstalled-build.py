@@ -240,9 +240,12 @@ def prepare_official_client(version: str) -> None:
     fetch(repository + "pool/main/c/chatgpt/chatgpt_26.1209.41427_arm64.deb", pinned_deb,
           expected="5ec94c33be766d11005ff7b7928a9a947c08acc72c47bb7fff08c73b79c39b9b",
           limit=600 * 1024**2)
-    bootstrap = pinned_deb
-    # Locate the public key inside the signed package control, then verify the
-    # signed InRelease and its ARM64 Packages index before selecting the deb.
+    # Older reviewed packages do not embed the repository signing key; obtain
+    # the key from the current `latest` package just as upstream's release
+    # tooling does, then verify InRelease with the pinned signer fingerprint.
+    bootstrap = official / "latest.deb"
+    if not bootstrap.is_file():
+        fetch(repository + "latest/chatgpt_arm64.deb", bootstrap, limit=1024**3)
     control = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", str(bootstrap)])
     key = None
     with tarfile.open(fileobj=io.BytesIO(control)) as archive:
@@ -274,10 +277,10 @@ def prepare_official_client(version: str) -> None:
     signed = inrelease.read_text().split("SHA256:\n", 1)[1].split("SHA512:", 1)[0]
     if not any(line.split() == binding for line in signed.splitlines()):
         raise SystemExit("Official ARM64 package index is not bound by its signature")
-    record = {"Filename": bootstrap.name, "Size": "515044130",
+    record = {"Filename": pinned_deb.name, "Size": "515044130",
               "SHA256": "5ec94c33be766d11005ff7b7928a9a947c08acc72c47bb7fff08c73b79c39b9b",
               "Version": DESKTOP_VERSION}
-    target = bootstrap
+    target = pinned_deb
     # Verify the ASAR adapter accepts the selected client before installing it.
     extract = official / "extract"
     if extract.exists():
