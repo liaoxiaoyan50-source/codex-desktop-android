@@ -55,13 +55,6 @@ public final class CodexLocalTools {
         File chrootLauncher = chroot ? CodexChrootChannel.installLauncher(context) : new File(files, "codex-chroot.sh");
         config.put("preferChroot", chroot);
         config.put("chrootLauncher", chrootLauncher.getPath());
-        if (chroot) {
-            // Fixed bind mount points for local tools. Creating them now under
-            // the app UID prevents root-owned directories or .codex-chroot-created
-            // ledger races inside the guest tree when chroot tools run.
-            String rel = files.getPath().replaceFirst("^/", "");
-            directory(guestRoot, rel, uid);
-        }
         write(new File(tools, "installation.json"), (config.toString(2) + "\n").getBytes(StandardCharsets.UTF_8), uid);
         String target = context.getApplicationInfo().nativeLibraryDir + "/libcodex_tools_launcher.so";
         if (!new File(target).isFile()) throw new IOException("Codex tool launcher is absent from the APK");

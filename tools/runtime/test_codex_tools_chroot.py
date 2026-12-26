@@ -123,10 +123,26 @@ class ChrootInvocationTest(unittest.TestCase):
         # The cheap per-mount chown must remain unconditional.
         self.assertIn('for directory in proc sys dev dev/pts apex; do', launcher)
 
-    def test_java_pre_creates_bind_mount_points(self):
+    def test_java_does_not_pre_create_host_paths_inside_guest(self):
+        # Regression for Run91 crash: directory(guestRoot, rel, uid) walked
+        # /data/... mount-point chains left root-owned by earlier chroot runs
+        # and threw "Codex tool directory is not app-owned" on every start.
         java = (Path(__file__).resolve().parents[2]
                 / "android/app/src/main/java/com/ai/codex/CodexLocalTools.java").read_text(encoding="utf-8")
-        self.assertIn("directory(guestRoot, rel, uid)", java)
+        self.assertNotIn("directory(guestRoot, rel, uid)", java)
+
+    def test_chroot_launcher_unmounts_extra_binds_before_removing_them(self):
+        # restore_ownership previously rmdir'd created bind targets while they
+        # were still mounted, so every rmdir silently failed inside the namespace.
+        launcher = (Path(__file__).resolve().parents[2]
+                    / "android/app/src/main/assets/chroot/codex-chroot.sh").read_text(encoding="utf-8")
+        start = launcher.index("restore_ownership() {")
+        end = launcher.index("\n}\n", start)
+        block = launcher[start:end]
+        self.assertLess(block.index("umount"), block.index("rmdir"))
+        # Orphaned root-owned empty mount-point chains left by earlier versions
+        # (e.g. $root/data/...) must be pruned as empty directories only.
+        self.assertIn('"$root/data"', block)
 
     def test_chroot_rejects_cwd_outside_app_files(self):
         with self.assertRaises(ValueError):

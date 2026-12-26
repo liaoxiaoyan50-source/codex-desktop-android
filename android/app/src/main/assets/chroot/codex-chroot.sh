@@ -148,6 +148,9 @@ restore_ownership() {
         rm -f "$root/.codex-chroot-created"
         sort -r "$created_list" 2>/dev/null | while IFS= read -r target; do
             [ -n "$target" ] || continue
+            # Unmount before rmdir: while a bind is attached rmdir always fails
+            # inside the namespace and leaves a root-owned directory behind.
+            umount "$target" 2>/dev/null || true
             rmdir "$target" 2>/dev/null || true
             parent=$(dirname "$target")
             while [ "$parent" != "$root" ] && [ "${parent#"$root"}" != "$parent" ]; do
@@ -156,6 +159,17 @@ restore_ownership() {
             done
         done
         rm -f "$created_list"
+    fi
+    # The pristine Debian image has no /data directory. Earlier runs could
+    # leave root-owned /data/data/... mount-point chains behind (never recorded
+    # in the ledger because they already existed). Prune empty directories only;
+    # rmdir refuses non-empty directories and symlinks are not followed.
+    if [ -d "$root/data" ] && [ ! -L "$root/data" ]; then
+        for base in "$root/data" "$root/data"/* "$root/data"/*/* "$root/data"/*/*/* "$root/data"/*/*/*/* "$root/data"/*/*/*/*/*; do
+            [ -d "$base" ] || continue
+            umount "$base" 2>/dev/null || true
+        done
+        find "$root/data" -depth -type d -exec rmdir {} \; 2>/dev/null || true
     fi
 }
 
