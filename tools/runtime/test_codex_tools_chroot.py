@@ -214,6 +214,25 @@ class ChrootInvocationTest(unittest.TestCase):
         args, _ = self.call_invocation(environment={"CODEX_CHROOT": "0"})
         self.assertEqual(args[0], str(self.native / "libproot.so"))
 
+    def test_launcher_parses_package_before_truncating_executable(self):
+        # Run92 device evidence: every codex-tools command exited 71 with
+        # "cannot identify the installed application id". main() truncated
+        # /proc/self/exe at the last slash to .../lib/arm64 BEFORE calling
+        # installed_package(), which searches for "/lib/arm64/" (trailing slash).
+        source = (Path(__file__).resolve().parent / "codex-tools-launcher.c").read_text(encoding="utf-8")
+        call = source.index("installed_package(executable")
+        truncate = source.index("*slash = '\\0'")
+        self.assertLess(call, truncate)
+
+    def test_launcher_package_parser_matches_truncated_path_simulation(self):
+        # Prove the original order cannot work: after truncation the marker
+        # "/lib/arm64/" is gone, while the full /proc/self/exe path has it.
+        path = ("/data/app/~~N2JtWmQ0G-abc==/com.ai.codex.dev-def==/"
+                "lib/arm64/libcodex_tools_launcher.so")
+        truncated = path[:path.rfind("/")]
+        self.assertIn("/lib/arm64/", path)
+        self.assertNotIn("/lib/arm64/", truncated)
+
     def test_java_declares_chroot_capability_in_installation_json(self):
         java = (Path(__file__).resolve().parents[2]
                 / "android/app/src/main/java/com/ai/codex/CodexLocalTools.java").read_text(encoding="utf-8")

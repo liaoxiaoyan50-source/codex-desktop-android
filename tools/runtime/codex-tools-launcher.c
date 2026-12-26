@@ -56,20 +56,20 @@ int main(int argc, char **argv) {
     ssize_t n = readlink("/proc/self/exe", executable, sizeof executable - 1);
     if (n < 0 || (size_t)n >= sizeof executable - 1) return 71;
     executable[n] = '\0';
-    char *slash = strrchr(executable, '/');
-    if (!slash || strncmp(executable, "/data/app/", 10) != 0) return 71;
-    *slash = '\0';
-    int size = snprintf(python, sizeof python, "%s/libcodex_python_cli.so", executable);
-    if (size < 0 || (size_t)size >= sizeof python) return 71;
-    /* Android's per-user UID range is 100000. The application id is NOT fixed:
-     * a co-installed build ships a different id and therefore a different
-     * private data directory, so derive it from this launcher's own installed
-     * APK path instead of assuming the upstream package name. */
+    /* Derive the application id from the full launcher path BEFORE trimming
+     * the file name: installed_package() looks for the "/lib/arm64/" marker,
+     * which the truncation below removes. Run92 failed every command with
+     * exit 71 because this call came after trimming the last path component. */
     char package[256];
     if (installed_package(executable, package, sizeof package) != 0) {
         fputs("codex: cannot identify the installed application id\n", stderr);
         return 71;
     }
+    char *slash = strrchr(executable, '/');
+    if (!slash || strncmp(executable, "/data/app/", 10) != 0) return 71;
+    *slash = '\0';
+    int size = snprintf(python, sizeof python, "%s/libcodex_python_cli.so", executable);
+    if (size < 0 || (size_t)size >= sizeof python) return 71;
     size = snprintf(script, sizeof script,
         "/data/user/%u/%s/files/codex-tools/codex_tools.py", (unsigned)getuid() / 100000, package);
     if (size < 0 || (size_t)size >= sizeof script) return 71;
