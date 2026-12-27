@@ -66,8 +66,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mmdebstrap qemu-user-static debian-archive-keyring
           python3 -B tools/ci/coinstalled-build.py base
-          python3 -B tools/termux/download_runtime.py --lock runtime/termux/packages.lock.json --cache work/coinstall/termux-debs
-          python3 -B tools/termux/package_runtime.py --lock runtime/termux/packages.lock.json --cache work/coinstall/termux-debs --output work/coinstall/termux-assets
+          # The Termux runtime is optional staged material for a later opt-in
+          # path, not part of the default chroot boot. Upstream rotates package
+          # versions out of its repository, so a stale lock must not fail the
+          # core APK build. Record the omission instead of shipping unverified
+          # replacements.
+          if python3 -B tools/termux/download_runtime.py --lock runtime/termux/packages.lock.json --cache work/coinstall/termux-debs; then
+            python3 -B tools/termux/package_runtime.py --lock runtime/termux/packages.lock.json --cache work/coinstall/termux-debs --output work/coinstall/termux-assets
+          else
+            echo "Optional Termux runtime packages unavailable; continuing without them" >&2
+            mkdir -p work/coinstall/out
+            printf '%s\n' '{"included":false,"reason":"locked upstream Termux package unavailable"}' > work/coinstall/out/termux-optional.json
+          fi
 
       - name: Verify source and PRoot launch regressions
         run: |
