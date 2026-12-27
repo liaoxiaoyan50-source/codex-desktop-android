@@ -155,14 +155,28 @@ def extract_payload(apk: Path):
                 target.write_bytes(archive.read(name))
                 image_members += 1
                 continue
-            if name in ("assets/desktop-client/manifest.json",
-                        "assets/gnu-engine/manifest.json"):
+            if name.startswith("assets/gnu-engine/"):
+                # The published APK carries the complete GNU engine payload.
+                # Stage it under its legacy input directory because the image
+                # assembler verifies and installs these exact bytes, and also
+                # keep the manifest descriptor for the APK metadata binding.
+                relative = name[len("assets/"):]
+                data = archive.read(name)
+                target = PAYLOAD / "gnu-engine-assets" / relative.split("/", 1)[1]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                if relative == "gnu-engine/manifest.json":
+                    descriptor = descriptors / relative
+                    descriptor.parent.mkdir(parents=True, exist_ok=True)
+                    descriptor.write_bytes(data)
+                continue
+            if name == "assets/desktop-client/manifest.json":
                 relative = name[len("assets/"):]
                 target = descriptors / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(archive.read(name))
                 continue
-            if name.startswith("assets/desktop-client/") or name.startswith("assets/gnu-engine/"):
+            if name.startswith("assets/desktop-client/"):
                 continue
             relative = name[len("assets/"):]
             target = PAYLOAD / "executor-assets" / relative
