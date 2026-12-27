@@ -240,8 +240,10 @@ def extract_payload(apk: Path):
             archive.addfile(info, io.BytesIO(payload) if payload is not None else None)
     if not gpu_members:
         raise SystemExit("Recovered phone image has no opt/codex-gpu payload")
-    (WORK / "state.json").write_text(json.dumps({**json.loads((WORK / "state.json").read_text()),
-        "gpuSha256": digest(gpu_archive)}, indent=2) + "\n")
+    state_path = WORK / "state.json"
+    state = json.loads(state_path.read_text()) if state_path.is_file() else {}
+    state["gpuSha256"] = digest(gpu_archive)
+    state_path.write_text(json.dumps(state, indent=2) + "\n")
     log("recover", json.dumps({"assets": assets, "libraries": len(libraries),
                                "executorJni": len(needed), "imageFiles": image_members},
                               indent=2))
