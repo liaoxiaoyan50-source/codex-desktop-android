@@ -221,20 +221,27 @@ def extract_payload(apk: Path):
     gpu_target = PAYLOAD / "payload-descriptors"
     gpu_target.mkdir(parents=True, exist_ok=True)
     gpu_archive = gpu_target / "gpu.tar.gz"
-    rootfs = PAYLOAD / "phone-image" / "phone-runtime" / "codex-phone-rootfs.tgz"
-    if rootfs.is_file():
-        with tarfile.open(rootfs, "r:gz") as source, tarfile.open(gpu_archive, "w:gz") as archive:
-            for item in source.getmembers():
-                if not item.name.startswith("./opt/codex-gpu"):
-                    continue
-                payload = source.extractfile(item).read() if item.isfile() else None
-                info = tarfile.TarInfo(item.name.removeprefix("./"))
-                info.type = item.type
-                info.mode = item.mode
-                info.size = len(payload or b"")
-                archive.addfile(info, io.BytesIO(payload) if payload is not None else None)
-        (WORK / "state.json").write_text(json.dumps({**json.loads((WORK / "state.json").read_text()),
-            "gpuSha256": digest(gpu_archive)}, indent=2) + "\n")
+    rootfs = PAYLOAD / "phone-image" / "phone-runtime" / "codex-phone-rootfs.tar.gz"
+    if not rootfs.is_file():
+        rootfs = PAYLOAD / "phone-image" / "phone-runtime" / "codex-phone-rootfs.tgz"
+    if not rootfs.is_file():
+        raise SystemExit("Recovered phone image archive is missing")
+    with tarfile.open(rootfs, "r:gz") as source, tarfile.open(gpu_archive, "w:gz") as archive:
+        gpu_members = 0
+        for item in source.getmembers():
+            if not item.name.startswith("./opt/codex-gpu"):
+                continue
+            gpu_members += 1
+            payload = source.extractfile(item).read() if item.isfile() else None
+            info = tarfile.TarInfo(item.name.removeprefix("./"))
+            info.type = item.type
+            info.mode = item.mode
+            info.size = len(payload or b"")
+            archive.addfile(info, io.BytesIO(payload) if payload is not None else None)
+    if not gpu_members:
+        raise SystemExit("Recovered phone image has no opt/codex-gpu payload")
+    (WORK / "state.json").write_text(json.dumps({**json.loads((WORK / "state.json").read_text()),
+        "gpuSha256": digest(gpu_archive)}, indent=2) + "\n")
     log("recover", json.dumps({"assets": assets, "libraries": len(libraries),
                                "executorJni": len(needed), "imageFiles": image_members},
                               indent=2))
