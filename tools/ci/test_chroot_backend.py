@@ -550,6 +550,8 @@ class FullEnvironmentExtractionTest(unittest.TestCase):
 
     def test_extract_payload_stages_image_and_descriptors_only(self):
         import importlib.util
+        import io
+        import tarfile
         import zipfile
 
         spec = importlib.util.spec_from_file_location(
@@ -586,7 +588,13 @@ class FullEnvironmentExtractionTest(unittest.TestCase):
                     archive.writestr("assets/codex-executor-evidence.json", "{}")
                     archive.writestr("assets/phone-runtime/release.json", json.dumps(release))
                     archive.writestr("assets/phone-runtime/inventory.json", "{}")
-                    archive.writestr("assets/phone-runtime/codex-phone-rootfs.tgz", b"rootfs")
+                    rootfs = io.BytesIO()
+                    with tarfile.open(fileobj=rootfs, mode="w:gz") as image:
+                        info = tarfile.TarInfo("./opt/codex-gpu/mesa-26.2.2-codex5/lib/libvulkan_freedreno.so")
+                        body = b"gpu"
+                        info.size = len(body)
+                        image.addfile(info, io.BytesIO(body))
+                    archive.writestr("assets/phone-runtime/codex-phone-rootfs.tgz", rootfs.getvalue())
                     archive.writestr("assets/desktop-client/manifest.json", "{}")
                     archive.writestr("assets/desktop-client/client.tgz", b"desktop")
                     archive.writestr("assets/gnu-engine/manifest.json", "{}")
@@ -598,6 +606,10 @@ class FullEnvironmentExtractionTest(unittest.TestCase):
                 self.assertTrue((staged / "payload-descriptors/gnu-engine/manifest.json").is_file())
                 self.assertFalse((staged / "executor-assets/desktop-client/client.tgz").exists())
                 self.assertFalse((staged / "executor-assets/gnu-engine/codex-native").exists())
+                self.assertTrue((staged / "gnu-engine-assets/manifest.json").is_file())
+                self.assertTrue((staged / "gnu-engine-assets/codex-native").is_file())
+                self.assertTrue((staged / "payload-descriptors/gpu.tar.gz").is_file())
+                self.assertIn("gpuSha256", json.loads((module.WORK / "state.json").read_text()))
             finally:
                 module.PAYLOAD, module.WORK = original
 
