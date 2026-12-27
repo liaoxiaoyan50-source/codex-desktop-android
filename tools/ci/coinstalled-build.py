@@ -352,12 +352,29 @@ def recover():
 
 def build_base_image():
     """Build a fresh Debian base with the reviewed core toolchain."""
-    run("debian-base", ["sudo", "env", "CODEX_APT_FORCE_IPV4=1", sys.executable, "-B",
-                        ROOT / "tools/install/build_rootfs.py", "build"])
-    manifest = json.loads((ROOT / "downloads/install/manifest.json").read_text())
-    archive = Path(manifest["rootfs"]["archive"])
+    output = run("debian-base", ["sudo", "env", "CODEX_APT_FORCE_IPV4=1", sys.executable, "-B",
+                                 ROOT / "tools/install/build_rootfs.py", "build"])
+    # build_rootfs publishes each build into a content-addressed directory and
+    # reports that directory in its final JSON line. It intentionally does not
+    # maintain an unversioned downloads/install/manifest.json pointer.
+    result = None
+    for line in reversed(output.splitlines()):
+        try:
+            candidate = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict) and candidate.get("output"):
+            result = candidate
+            break
+    if result is None:
+        raise SystemExit("Fresh Debian base build did not report its output directory")
+    target = Path(result["output"])
+    manifest = json.loads((target / "manifest.json").read_text())
+    archive = target / manifest["rootfs"]["archive"]
     if not archive.is_file() or digest(archive) != manifest["rootfs"]["sha256"]:
         raise SystemExit("Fresh Debian base digest differs from its manifest")
+    if digest(archive) != result.get("sha256"):
+        raise SystemExit("Fresh Debian base digest differs from its build report")
     descriptors = PAYLOAD / "payload-descriptors"
     descriptors.mkdir(parents=True, exist_ok=True)
     shutil.copy2(archive, descriptors / "base.tar.gz")
