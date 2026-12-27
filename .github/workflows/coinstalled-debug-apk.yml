@@ -64,7 +64,7 @@ jobs:
       - name: Build refreshed Debian base and verify optional Termux resources
         run: |
           sudo apt-get update
-          sudo apt-get install -y mmdebstrap qemu-user-static
+          sudo apt-get install -y mmdebstrap qemu-user-static debian-archive-keyring
           python3 -B tools/ci/coinstalled-build.py base
           python3 -B tools/termux/download_runtime.py --lock runtime/termux/packages.lock.json --cache work/coinstall/termux-debs
           python3 -B tools/termux/package_runtime.py --lock runtime/termux/packages.lock.json --cache work/coinstall/termux-debs --output work/coinstall/termux-assets

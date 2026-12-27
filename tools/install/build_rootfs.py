@@ -233,6 +233,9 @@ def build():
                     "gpgv", "arch-test", "tar", "gzip", "chroot", "python3"):
         if shutil.which(program) is None:
             raise RuntimeError("Missing host prerequisite: " + program)
+    if not SEED_KEYRING.is_file():
+        raise RuntimeError("Missing host prerequisite: " + str(SEED_KEYRING)
+                           + " (install debian-archive-keyring)")
     run(["arch-test", ARCH])
     output = ROOT / "downloads/install"
     output.mkdir(parents=True, exist_ok=True)
