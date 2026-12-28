@@ -20,6 +20,9 @@ import java.util.UUID;
 
 /** Installs only Codex-owned tools/context, retaining the native runtime contract. */
 public final class CodexLocalTools {
+    // Reviewed provider installers include the full client adaptation logic and
+    // exceed 64 KiB; keep a 256 KiB ceiling so oversized/corrupt assets still fail.
+    private static final int MAX_TOOL_ASSET_BYTES = 256 * 1024;
     private CodexLocalTools() {}
 
     public static File install(Context context, GuestIdentity identity, File shellHome) throws Exception {
@@ -204,7 +207,9 @@ public final class CodexLocalTools {
             byte[] buffer = new byte[4096];
             int count;
             while ((count = stream.read(buffer)) != -1) {
-                if (bytes.size() + count > 65536) throw new IOException("Codex tool asset is too large");
+                if (bytes.size() + count > MAX_TOOL_ASSET_BYTES)
+                    throw new IOException("Codex tool asset is too large: " + asset + " exceeds "
+                            + MAX_TOOL_ASSET_BYTES + " bytes");
                 bytes.write(buffer, 0, count);
             }
             write(new File(directory, name), bytes.toByteArray(), uid);

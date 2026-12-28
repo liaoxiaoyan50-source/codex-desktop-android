@@ -621,5 +621,61 @@ class FullEnvironmentExtractionTest(unittest.TestCase):
                 module.PAYLOAD, module.WORK = original
 
 
+
+class LocalToolsAssetBoundTest(unittest.TestCase):
+    """CodexLocalTools must install every reviewed asset without exceeding its bound.
+
+    Regression for Run112: install-workspace-provider.py grew to 82,897 bytes
+    while writeAsset still refused anything above 65,536 bytes, throwing
+    "Codex tool asset is too large" on every workspace launch.
+    """
+
+    def test_write_asset_bound_covers_installed_assets(self):
+        java = (ROOT / "android/app/src/main/java/com/ai/codex/CodexLocalTools.java").read_text(encoding="utf-8")
+        method = java[java.index("private static void writeAsset("):java.index("private static void write(")]
+        limit_match = re.search(r"bytes\.size\(\)\s*\+\s*count\s*>\s*([0-9_]+)", method)
+        if limit_match:
+            limit = int(limit_match.group(1).replace("_", ""))
+        else:
+            constant_match = re.search(r"MAX_TOOL_ASSET_BYTES\s*=\s*([0-9_]+)(?:\s*\*\s*([0-9_]+))?", java)
+            self.assertIsNotNone(constant_match, "writeAsset bound must be an explicit byte constant")
+            limit = int(constant_match.group(1).replace("_", ""))
+            if constant_match.group(2):
+                limit *= int(constant_match.group(2).replace("_", ""))
+        # Keep a defensive ceiling (256 KiB), well above provider scripts.
+        self.assertLessEqual(limit, 256 * 1024)
+
+        # Map Gradle syncCodexToolsAssets sources to their asset paths.
+        sources = {
+            "codex-tools/codex_tools.py": "tools/runtime/codex_tools.py",
+            "codex-tools/proot_compat.py": "tools/runtime/proot_compat.py",
+            "codex-tools/phone_relay.py": "plugins/codex-android/scripts/phone_relay.py",
+            "codex-tools/codex_agent_context.py": "tools/context/codex_agent_context.py",
+            "codex-tools/codex-workspace-provider.cjs": "tools/runtime/codex-workspace-provider.cjs",
+            "codex-tools/install-workspace-provider.py": "tools/runtime/install-workspace-provider.py",
+            "codex-tools/codex_phone_profile.py": "tools/runtime/codex_phone_profile.py",
+            "codex-tools/install_phone_mcp.py": "tools/runtime/install_phone_mcp.py",
+            "codex-tools/codex_native_dialogs.py": "tools/runtime/codex_native_dialogs.py",
+            "codex-tools/codex-phone-dialogs.css": "tools/runtime/codex-phone-dialogs.css",
+            "codex-tools/codex_ime.py": "runtime/guest/codex_ime.py",
+            "codex-tools/keyboard-focus.js": "runtime/guest/keyboard-focus.js",
+            "codex-tools/codex-graphics.sh": "runtime/guest/codex-graphics.sh",
+            "codex-tools/codex-software-probe.py": "runtime/guest/codex-software-probe.py",
+            "codex-tools/codex-session.sh": "runtime/guest/codex-session.sh",
+            "codex-tools/workspace-node-check.cjs": "tools/runtime/workspace-node-check.cjs",
+            "codex-tools/workspace-python-check.py": "tools/runtime/workspace-python-check.py",
+            "codex-tools/workspace-render-check.py": "tools/runtime/workspace-render-check.py",
+        }
+        # Also verify every literal asset passed to writeAsset is covered.
+        write_calls = re.findall(r'writeAsset\([^;]+\);', java)
+        for asset in set(re.findall(r'"((?:codex-tools|codex-android)/[A-Za-z0-9_.-]+)"', " ".join(write_calls))):
+            self.assertIn(asset, sources, f"Unmapped literal asset in CodexLocalTools: {asset}")
+        for asset, relative in sources.items():
+            source = ROOT / relative
+            self.assertTrue(source.is_file(), f"Missing asset source for {asset}: {source}")
+            size = source.stat().st_size
+            self.assertLessEqual(size, limit, f"{asset} is {size} bytes, exceeding writeAsset limit {limit}")
+
+
 if __name__ == "__main__":
     unittest.main()
