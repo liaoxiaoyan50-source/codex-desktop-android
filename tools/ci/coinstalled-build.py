@@ -871,6 +871,12 @@ def build():
         "--official-input", PAYLOAD / "official-client-staging",
         "--pinned-reviewed-client",
         "--output", image_out, "--embed-archive"])
+    # build-phone-image.py writes under <output>/assets/phone-runtime; Gradle's
+    # codexPhoneImageAssets contract reads <supplied>/phone-runtime directly.
+    staged_runtime = image_out / "assets" / "phone-runtime"
+    if not staged_runtime.is_dir():
+        raise SystemExit("Rebuilt image did not produce assets/phone-runtime")
+    shutil.move(str(staged_runtime), str(image_out / "phone-runtime"))
     run("image-chown", ["sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}", image_out])
     old_image = PAYLOAD / "phone-image"
     if old_image.exists():
