@@ -226,18 +226,25 @@ def extract_payload(apk: Path):
         rootfs = PAYLOAD / "phone-image" / "phone-runtime" / "codex-phone-rootfs.tgz"
     if not rootfs.is_file():
         raise SystemExit("Recovered phone image archive is missing")
+    gpu_prefix = "opt/codex-gpu/mesa-26.2.2-codex5"
     with tarfile.open(rootfs, "r:gz") as source, tarfile.open(gpu_archive, "w:gz") as archive:
         gpu_members = 0
         for item in source.getmembers():
-            if not item.name.startswith("./opt/codex-gpu"):
+            relative = item.name.removeprefix("./")
+            if relative != gpu_prefix and not relative.startswith(gpu_prefix + "/"):
                 continue
-            gpu_members += 1
-            payload = source.extractfile(item).read() if item.isfile() else None
-            info = tarfile.TarInfo(item.name.removeprefix("./"))
+            info = tarfile.TarInfo(relative)
             info.type = item.type
             info.mode = item.mode
-            info.size = len(payload or b"")
-            archive.addfile(info, io.BytesIO(payload) if payload is not None else None)
+            info.linkname = item.linkname
+            if item.isfile():
+                payload = source.extractfile(item).read()
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+            else:
+                info.size = 0
+                archive.addfile(info)
+            gpu_members += 1
     if not gpu_members:
         raise SystemExit("Recovered phone image has no opt/codex-gpu payload")
     # The published full APK keeps GNU engine binaries inside its embedded
