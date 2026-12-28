@@ -367,9 +367,10 @@ def recover():
         raise SystemExit("Rewritten Python runtime manifest does not match its declared digest")
     if deployment["packageName"] != package_id:
         raise SystemExit("Deployment asset still names the original package")
-    (WORK / "state.json").write_text(json.dumps({
-        "packageId": package_id, "baseVersion": version, "baseApkSha256": BASE_APK_SHA256,
-    }, indent=2) + "\n", encoding="utf-8")
+    state_path = WORK / "state.json"
+    state = json.loads(state_path.read_text()) if state_path.is_file() else {}
+    state.update({"packageId": package_id, "baseVersion": version, "baseApkSha256": BASE_APK_SHA256})
+    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
 # ------------------------------------------------------------------------- toolchain
