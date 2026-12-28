@@ -1058,13 +1058,21 @@ def adapted_chunks(backup, record):
     with snapshot(backup) as stream:
         if stream_digest(stream) != record['officialSha256']:
             raise ValueError('The preserved official ASAR backup differs')
-        plan, _ = adaptation_plan(stream, record['officialSha256'])
-        actual = hashlib.sha256()
-        for block in plan_chunks(stream, plan):
-            actual.update(block)
-            yield block
-        if actual.hexdigest() != record['adaptedSha256']:
+        # adaptation_plan defaults enable Termux rewrites, while chroot variants
+        # disable them. Reproduce the exact variant selected by inspect_client so
+        # the written bytes always match the reviewed receipt digest.
+        selected = None
+        for variant in adaptation_variants(KNOWN[record['officialSha256']]):
+            plan, _ = adaptation_plan(stream, record['officialSha256'], **variant)
+            expected = hashlib.sha256()
+            for block in plan_chunks(stream, plan):
+                expected.update(block)
+            if expected.hexdigest() == record['adaptedSha256']:
+                selected = plan
+                break
+        if selected is None:
             raise ValueError('Recomputed workspace adaptation differs')
+        yield from plan_chunks(stream, selected)
 
 
 def install(asar, state, check_only=False, *, expected_official=None):

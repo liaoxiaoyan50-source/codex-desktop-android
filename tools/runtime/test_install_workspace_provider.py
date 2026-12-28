@@ -101,6 +101,73 @@ class ChrootOnlyAdaptationTest(unittest.TestCase):
                 self.assertFalse(variant.get('termux_runtime', True))
                 self.assertFalse(variant.get('project_paths', True))
 
+    def test_install_writes_the_same_chroot_variant_recorded_in_the_receipt(self):
+        """Regression for device Run113-fix failure: Recomputed workspace adaptation differs.
+
+        On chroot branches adaptation_variants strips Termux runtime/project
+        rewrites, while adaptation_plan defaults to True. The installer receipt
+        and adapted_chunks must apply the identical variant.
+        """
+        spec = importlib.util.spec_from_file_location('workspace_adapter_install_check', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory(prefix='codex-chroot-adapter-test-') as temporary:
+            root = Path(temporary)
+            asar = root / 'app.asar'
+            state = root / 'state'
+            module_body = b'let a,b,c,d,e;\n'
+            runtime_body = b'function runtimePaths(){return ORIGINAL_TERMUX_RUNTIME}\n'
+            project_body = b'function projectParams(){return ORIGINAL_TERMUX_PROJECTS}\n'
+            other = b'padding\n' * 100
+            files = {'module.js': module_body, 'runtime.js': runtime_body,
+                     'project.js': project_body, 'other.dat': other}
+            header_files = {}
+            offset = 0
+            body = bytearray()
+            for name, data in files.items():
+                header_files[name] = {
+                    'size': len(data), 'offset': str(offset), 'integrity': {
+                        'algorithm': 'SHA256', 'hash': hashlib.sha256(data).hexdigest(),
+                        'blockSize': 64,
+                        'blocks': [hashlib.sha256(data[i:i + 64]).hexdigest()
+                                   for i in range(0, len(data), 64)]}}
+                body.extend(data)
+                offset += len(data)
+            header = {'files': header_files}
+            raw = json.dumps(header, separators=(',', ':')).encode()
+            padded = raw + b'\0' * (-len(raw) % 4)
+            pickle = struct.pack('<II', len(padded) + 4, len(raw)) + padded
+            source = struct.pack('<II', 4, len(pickle)) + pickle + bytes(body)
+            sha = hashlib.sha256(source).hexdigest()
+            known = {sha: {
+                'module': 'module.js', 'sha256': hashlib.sha256(module_body).hexdigest(),
+                'names': ['a', 'b', 'c', 'd', 'e'],
+                'termuxRuntime': [{
+                    'module': 'runtime.js', 'sha256': hashlib.sha256(runtime_body).hexdigest(),
+                    'before': 'ORIGINAL_TERMUX_RUNTIME', 'after': 'TERMUX_REWRITTEN_PATHS'}],
+                'termuxProjectPaths': [{
+                    'module': 'project.js', 'sha256': hashlib.sha256(project_body).hexdigest(),
+                    'before': 'ORIGINAL_TERMUX_PROJECTS', 'after': 'TERMUX_PROJECT_PARAMS'}],
+            }}
+            asar.write_bytes(source)
+            with mock.patch.dict(module.KNOWN, known, clear=True):
+                result = module.install(asar, state, False)
+                self.assertEqual('adapted', result['status'])
+                self.assertNotIn('termuxRuntime', result.get('modifiedModules', []))
+                adapted = asar.read_bytes()
+                self.assertEqual(hashlib.sha256(adapted).hexdigest(), result['adaptedSha256'])
+                self.assertNotIn(b'TERMUX_REWRITTEN_PATHS', adapted)
+                self.assertNotIn(b'TERMUX_PROJECT_PARAMS', adapted)
+                self.assertIn(b'Codex workspace provider v1', adapted)
+                # Re-running on the installed client and its receipt must be a no-op.
+                second = module.install(asar, state, False)
+                self.assertEqual('current', second['status'])
+                self.assertEqual(adapted, asar.read_bytes())
+                # Upgrade path from an existing backup+receipt where ASAR is still original.
+                asar.write_bytes(source)
+                third = module.install(asar, state, False)
+                self.assertEqual(hashlib.sha256(asar.read_bytes()).hexdigest(), third['adaptedSha256'])
+
 
 @unittest.skipUnless(os.name == 'posix', 'Production helper requires POSIX file descriptors, locks and fsync')
 class WorkspaceAdapterTest(unittest.TestCase):
