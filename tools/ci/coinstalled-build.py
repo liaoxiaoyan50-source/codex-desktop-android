@@ -858,12 +858,34 @@ def build():
     # Rebuild the phone image from the fresh Debian base and the authenticated
     # upstream-reviewed desktop client, while retaining v85's GNU engine.
     fresh_base = PAYLOAD / "payload-descriptors" / "base.tar.gz"
+    # build-phone-image.py expects the build-package layout (codex and
+    # codex-code-mode-host with path-keyed manifest entries), whereas the APK
+    # descriptor uses staged names (codex-native). Provide the former as a
+    # dedicated verified view without changing the APK descriptor.
+    descriptor_engine = PAYLOAD / "gnu-engine-assets"
+    descriptor_manifest = json.loads((descriptor_engine / "manifest.json").read_text())
+    engine_pkg = PAYLOAD / "gnu-engine-package"
+    engine_pkg.mkdir(parents=True, exist_ok=True)
+    pkg_files = []
+    for row in descriptor_manifest["files"]:
+        staged_name = row["name"]
+        source_bin = descriptor_engine / staged_name
+        target_name = "codex" if staged_name == "codex-native" else staged_name
+        target_bin = engine_pkg / target_name
+        if target_bin.exists():
+            target_bin.unlink()
+        os.link(source_bin, target_bin)
+        pkg_files.append({"path": target_name, "bytes": row["bytes"], "sha256": row["sha256"]})
+    engine_pkg_manifest = {**{k: v for k, v in descriptor_manifest.items() if k != "files"},
+                           "files": pkg_files}
+    (engine_pkg / "manifest.json").write_text(
+        json.dumps(engine_pkg_manifest, indent=2, sort_keys=True) + "\n")
     state_build = WORK / "engine-state-pinned.json"
     state_build.write_text(json.dumps({
         "buildCompleted": True, "packageCompleted": True,
-        "build": str(PAYLOAD / "gnu-engine-assets"),
-        "package": str(PAYLOAD / "gnu-engine-assets" / "manifest.json"),
-        "packageSha256": digest(PAYLOAD / "gnu-engine-assets" / "manifest.json"),
+        "build": str(engine_pkg),
+        "package": str(engine_pkg / "manifest.json"),
+        "packageSha256": digest(engine_pkg / "manifest.json"),
         "buildExitCode": 0,
     }, indent=2))
     image_out = PAYLOAD / "phone-image-new"
