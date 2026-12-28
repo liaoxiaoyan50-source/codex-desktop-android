@@ -159,7 +159,7 @@ def engine_inputs(args):
     if state.get("packageSha256") != image.digest(engine / "manifest.json"):
         raise ValueError("GNU engine manifest differs from its pinned digest")
     for expected in manifest["files"]:
-        name = image.path_name(expected["path"])
+        name = image.path_name(expected.get("path") or expected["name"])
         if ("sha256" not in expected or (engine / name).is_symlink()
                 or image.digest(engine / name) != expected["sha256"]
                 or (engine / name).stat().st_size != expected["bytes"]):

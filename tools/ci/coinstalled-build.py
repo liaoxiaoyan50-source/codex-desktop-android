@@ -240,6 +240,31 @@ def extract_payload(apk: Path):
             archive.addfile(info, io.BytesIO(payload) if payload is not None else None)
     if not gpu_members:
         raise SystemExit("Recovered phone image has no opt/codex-gpu payload")
+    # The published full APK keeps GNU engine binaries inside its embedded
+    # image (usr/local/libexec/codex), while assets/gnu-engine carries only the
+    # manifest. Recover the exact manifest-listed binaries from that image.
+    engine_manifest = json.loads((PAYLOAD / "gnu-engine-assets/manifest.json").read_text())
+    wanted = {row["name"]: row for row in engine_manifest.get("files", [])}
+    found = set()
+    with tarfile.open(rootfs, "r|gz") as stream:
+        for member in stream:
+            if not member.isfile():
+                continue
+            name = member.name.lstrip("./")
+            if name.startswith("usr/local/libexec/codex/") and name[len("usr/local/libexec/codex/"):] in wanted:
+                row = wanted[name[len("usr/local/libexec/codex/"):]]
+                data = stream.extractfile(member).read()
+                if (len(data) != int(row["bytes"])
+                        or hashlib.sha256(data).hexdigest() != row["sha256"]):
+                    raise SystemExit("Recovered GNU engine binary differs from manifest: " + row["name"])
+                target = PAYLOAD / "gnu-engine-assets" / row["name"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                found.add(row["name"])
+            if len(found) == len(wanted) and gpu_members:
+                break
+    if wanted and found != set(wanted):
+        raise SystemExit("Recovered phone image lacks GNU engine files: " + ", ".join(sorted(set(wanted) - found)))
     WORK.mkdir(parents=True, exist_ok=True)
     state_path = WORK / "state.json"
     state = json.loads(state_path.read_text()) if state_path.is_file() else {}

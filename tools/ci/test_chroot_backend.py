@@ -549,6 +549,7 @@ class FullEnvironmentExtractionTest(unittest.TestCase):
     """A full APK must embed one image, not duplicate its payload files."""
 
     def test_extract_payload_stages_image_and_descriptors_only(self):
+        import hashlib
         import importlib.util
         import io
         import tarfile
@@ -594,11 +595,17 @@ class FullEnvironmentExtractionTest(unittest.TestCase):
                         body = b"gpu"
                         info.size = len(body)
                         image.addfile(info, io.BytesIO(body))
+                        info = tarfile.TarInfo("./usr/local/libexec/codex/codex-native")
+                        info.size = 6
+                        image.addfile(info, io.BytesIO(b"native"))
                     archive.writestr("assets/phone-runtime/codex-phone-rootfs.tgz", rootfs.getvalue())
                     archive.writestr("assets/desktop-client/manifest.json", "{}")
                     archive.writestr("assets/desktop-client/client.tgz", b"desktop")
-                    archive.writestr("assets/gnu-engine/manifest.json", "{}")
-                    archive.writestr("assets/gnu-engine/codex-native", b"native")
+                    engine_manifest = {"schema": "codex.gnu-engine.payload.v1", "files": [
+                        {"name": "codex-native", "bytes": 6,
+                         "sha256": hashlib.sha256(b"native").hexdigest()},
+                    ]}
+                    archive.writestr("assets/gnu-engine/manifest.json", json.dumps(engine_manifest))
                 module.extract_payload(archive_path)
                 staged = module.PAYLOAD
                 self.assertTrue((staged / "phone-image/phone-runtime/codex-phone-rootfs.tar.gz").is_file())
