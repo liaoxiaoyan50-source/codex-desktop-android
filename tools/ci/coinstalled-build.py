@@ -900,13 +900,17 @@ def build():
         "--official-input", PAYLOAD / "official-client-staging",
         "--pinned-reviewed-client",
         "--output", image_out, "--embed-archive"])
+    run("image-chown", ["sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}", image_out])
     # build-phone-image.py writes under <output>/assets/phone-runtime; Gradle's
     # codexPhoneImageAssets contract reads <supplied>/phone-runtime directly.
     staged_runtime = image_out / "assets" / "phone-runtime"
     if not staged_runtime.is_dir():
         raise SystemExit("Rebuilt image did not produce assets/phone-runtime")
     shutil.move(str(staged_runtime), str(image_out / "phone-runtime"))
-    run("image-chown", ["sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}", image_out])
+    # Release disposable build rootfs trees before Gradle packs the ~1.4 GB APK.
+    run("image-tmp-cleanup", ["sudo", "find", "/var/tmp", "-mindepth", "1", "-maxdepth", "1",
+        "(", "-name", "codex-rootfs-*", "-o", "-name", "codex-phone-image-*", ")",
+        "-exec", "rm", "-rf", "--", "{}", "+"])
     old_image = PAYLOAD / "phone-image"
     if old_image.exists():
         shutil.rmtree(old_image)
