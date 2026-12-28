@@ -307,6 +307,7 @@ public final class CodexActivity extends CodexDisplayActivity {
     }
     private void onPostureChanged(CodexPostureController.State state) {
         if (isDestroyed() || isFinishing()) return;
+        com.ai.codex.CodexFoldableLayout.publish(this, state == CodexPostureController.State.INNER);
         boolean bypassed = isPostureBypassed() || isDesktopEnvironment();
         desktopDisplayAllowed = !getResources().getBoolean(R.bool.codex_require_inner_display)
                 || bypassed || state == CodexPostureController.State.INNER;

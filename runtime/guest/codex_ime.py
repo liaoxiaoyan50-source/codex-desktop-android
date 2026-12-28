@@ -3,7 +3,7 @@
 
 Run beside the official client, under the same Android UID as the Codex APK.
 CDP is an experimental integration; the official application files are untouched.
-Only focus metadata crosses this bridge; it never reads field contents.
+Only focus and display metadata crosses this bridge; it never reads field contents.
 """
 import asyncio
 import json
@@ -16,8 +16,11 @@ import urllib.request
 import websockets
 from websockets.exceptions import ConnectionClosed
 
+from codex_foldable import read_layout
+
 LOG = logging.getLogger("codex.ime")
 HOOK = Path(__file__).with_name("keyboard-focus.js").read_text(encoding="utf-8")
+FOLDABLE_HOOK = Path(__file__).with_name("foldable-layout.js").read_text(encoding="utf-8")
 PORT = int(os.environ.get("CODEX_CDP_PORT", "9223"))
 REASONS = frozenset(("pointer", "focus", "blur", "window-focus", "window-blur", "resume", "hidden", "attach"))
 
@@ -152,6 +155,8 @@ class Page:
         self.events = asyncio.Queue()
         self.contexts = {}
         self.sequences = {}
+        self.layouts = {}
+        self.layout_lock = asyncio.Lock()
 
     def source(self, context):
         return self.target["id"], context
@@ -159,7 +164,27 @@ class Page:
     def forget(self, context):
         self.contexts.pop(context, None)
         self.sequences.pop(context, None)
+        self.layouts.pop(context, None)
         self.keyboard.forget(self.source(context))
+
+    async def update_layout(self):
+        if self.target.get("url") != "app://-/index.html":
+            return
+        async with self.layout_lock:
+            layout = read_layout()
+            if layout is None:
+                return
+            expression = (FOLDABLE_HOOK + "\n;globalThis.__codexFoldableLayout?.update("
+                          + json.dumps(layout, separators=(",", ":")) + ");")
+            for context in list(self.contexts):
+                if self.layouts.get(context) == layout:
+                    continue
+                try:
+                    await self.call("Runtime.evaluate", {"expression": expression, "contextId": context})
+                except RuntimeError:
+                    continue
+                if context in self.contexts:
+                    self.layouts[context] = layout
 
     async def call(self, method, params=None):
         self.counter += 1
@@ -207,6 +232,7 @@ class Page:
             # alone misses iframes present when the daemon first connects.
             try:
                 await self.call("Runtime.evaluate", {"expression": HOOK, "contextId": ident})
+                await self.update_layout()
             except RuntimeError:
                 # Navigation can destroy a context between the event and eval.
                 # Its replacement receives its own installation event.
@@ -276,7 +302,7 @@ async def main():
         while True:
             try:
                 pages = await asyncio.to_thread(targets)
-                alive = {p["id"] for p in pages}
+                alive = {p["id"]: p for p in pages}
                 for ident in list(tasks):
                     if tasks[ident].done() or ident not in alive:
                         task = tasks.pop(ident)
@@ -287,6 +313,12 @@ async def main():
                 for page in pages:
                     if page["id"] not in tasks:
                         tasks[page["id"]] = asyncio.create_task(Page(page, keyboard).run())
+                for page in list(keyboard.pages):
+                    page.target = alive.get(page.target["id"], page.target)
+                    try:
+                        await page.update_layout()
+                    except (OSError, RuntimeError, ConnectionClosed):
+                        LOG.debug("Foldable layout target disappeared during update")
             except (OSError, ValueError):
                 pass
             await asyncio.sleep(2)

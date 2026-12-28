@@ -325,6 +325,7 @@ def localToolsAssets = layout.buildDirectory.dir('generated/codexToolsAssets')
 def syncLocalToolsAssets = tasks.register('syncCodexToolsAssets', NativeFilesRpcAssets) {
     from(rootProject.file('../third-party/dsh-go-phone')) { into 'dsh-go-phone-notices' }
     from(rootProject.file('../tools/runtime/install_phone_mcp.py')) { into 'codex-tools' }
+    from(rootProject.file('../tools/runtime/codex-file-picker.cjs')) { into 'codex-tools' }
     from(rootProject.file('../plugins/codex-android')) { into 'codex-android'; exclude '**/__pycache__/**', '**/*.pyc' }
     from(rootProject.file('../tools/runtime/codex_tools.py')) { into 'codex-tools' }
     from(rootProject.file('../tools/runtime/proot_compat.py')) { into 'codex-tools' }
@@ -335,7 +336,8 @@ def syncLocalToolsAssets = tasks.register('syncCodexToolsAssets', NativeFilesRpc
     from(rootProject.file('../tools/runtime/codex-phone-dialogs.css')) { into 'codex-tools' }
     from(rootProject.file('../runtime/guest/codex-session.sh')) { into 'codex-tools' }
     from(rootProject.file('../runtime/guest')) {
-        include 'codex_ime.py', 'keyboard-focus.js', 'codex-graphics.sh', 'codex-software-probe.py'
+        include 'codex_ime.py', 'keyboard-focus.js', 'codex_foldable.py', 'foldable-layout.js',
+                'codex-graphics.sh', 'codex-software-probe.py'
         into 'codex-tools'
     }
     from(rootProject.file('../tools/runtime')) {

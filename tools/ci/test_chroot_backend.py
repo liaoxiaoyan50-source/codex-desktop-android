@@ -659,6 +659,9 @@ class LocalToolsAssetBoundTest(unittest.TestCase):
             "codex-tools/codex-phone-dialogs.css": "tools/runtime/codex-phone-dialogs.css",
             "codex-tools/codex_ime.py": "runtime/guest/codex_ime.py",
             "codex-tools/keyboard-focus.js": "runtime/guest/keyboard-focus.js",
+            "codex-tools/codex_foldable.py": "runtime/guest/codex_foldable.py",
+            "codex-tools/foldable-layout.js": "runtime/guest/foldable-layout.js",
+            "codex-tools/codex-file-picker.cjs": "tools/runtime/codex-file-picker.cjs",
             "codex-tools/codex-graphics.sh": "runtime/guest/codex-graphics.sh",
             "codex-tools/codex-software-probe.py": "runtime/guest/codex-software-probe.py",
             "codex-tools/codex-session.sh": "runtime/guest/codex-session.sh",
@@ -679,3 +682,67 @@ class LocalToolsAssetBoundTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChrootUpstreamContractParityTest(unittest.TestCase):
+    """Chroot desktop session must carry the upstream storage/picker/display contracts.
+
+    Keeps the Debian chroot execution backend (no Termux backend, no PRoot for
+    the desktop session), while restoring the mounts and host helpers that the
+    upstream desktop integration expects.
+    """
+
+    def setUp(self):
+        self.service = (ROOT / "android/app/src/main/java/com/termux/x11/CodexRuntimeService.java").read_text(encoding="utf-8")
+        self.display = (ROOT / "android/app/src/main/java/com/termux/x11/CodexDisplayActivity.java").read_text(encoding="utf-8")
+        self.local_tools = (ROOT / "android/app/src/main/java/com/ai/codex/CodexLocalTools.java").read_text(encoding="utf-8")
+        self.gradle = (ROOT / "android/app/build.gradle").read_text(encoding="utf-8")
+        self.manifest = (ROOT / "android/app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+        self.session = (ROOT / "runtime/guest/codex-session.sh").read_text(encoding="utf-8")
+
+    def test_chroot_binds_storage_and_sdcard_and_exports_shared_storage(self):
+        chroot_block = self.service[self.service.index("if (useChroot) {"):self.service.index("} else {\n                    started = builder.start();")]
+        self.assertIn("isExternalStorageManager()", chroot_block)
+        self.assertIn('/storage:/storage', chroot_block)
+        self.assertIn(':/sdcard"', chroot_block)
+        self.assertIn("CODEX_TERMUX_SHARED_STORAGE=", chroot_block)
+
+    def test_chroot_mounts_display_layout_and_passes_picker_contract(self):
+        chroot_block = self.service[self.service.index("if (useChroot) {"):self.service.index("} else {\n                    started = builder.start();")]
+        self.assertIn("CodexFoldableLayout.initialize", chroot_block)
+        self.assertIn(':/run/codex-display"', chroot_block)
+        self.assertIn('CODEX_DISPLAY_STATE=/run/codex-display/layout.json', chroot_block)
+        self.assertIn('CODEX_PICKER_DIR=/tmp/picker-', chroot_block)
+        self.assertIn('CODEX_PICKER_ROOTS=', chroot_block)
+
+    def test_picker_channel_and_manifest_and_broadcast_wired(self):
+        self.assertIn('putExtra("pickerSession", sessionToken)', self.service)
+        self.assertIn("PickerHost", self.display)
+        self.assertIn("onActivityResult", self.display)
+        self.assertIn('.picker.NativePickerActivity', self.manifest)
+        picker_host = ROOT / "android/app/src/main/java/com/ai/codex/picker/PickerHost.java"
+        self.assertTrue(picker_host.is_file(), "Upstream native picker package must be present")
+
+    def test_picker_and_foldable_assets_packaged_and_installed(self):
+        self.assertIn("codex-file-picker.cjs", self.gradle)
+        self.assertIn("codex_foldable.py", self.gradle)
+        self.assertIn("foldable-layout.js", self.gradle)
+        self.assertIn('"codex-tools/codex-file-picker.cjs"', self.local_tools)
+        self.assertIn('"codex-tools/codex_foldable.py"', self.local_tools)
+        self.assertIn('"codex-tools/foldable-layout.js"', self.local_tools)
+        self.assertTrue((ROOT / "tools/runtime/codex-file-picker.cjs").is_file())
+        self.assertTrue((ROOT / "runtime/guest/codex_foldable.py").is_file())
+        self.assertTrue((ROOT / "runtime/guest/foldable-layout.js").is_file())
+
+    def test_foldable_layout_published_and_read_by_session_and_ime(self):
+        activity = (ROOT / "android/app/src/main/java/com/ai/codex/CodexActivity.java").read_text(encoding="utf-8")
+        self.assertIn("CodexFoldableLayout.publish", activity)
+        self.assertIn("codex_foldable.py --enabled", self.session)
+        ime = (ROOT / "runtime/guest/codex_ime.py").read_text(encoding="utf-8")
+        self.assertIn("foldable-layout.js", ime)
+
+    def test_keeps_debian_chroot_backend_without_termux_backend(self):
+        chroot_block = self.service[self.service.index("if (useChroot) {"):self.service.index("} else {\n                    started = builder.start();")]
+        self.assertIn("CODEX_CLI_PATH=/usr/local/bin/codex-native", self.service)
+        self.assertNotIn("CODEX_TERMUX=1", chroot_block)
+        self.assertNotIn("CODEX_TERMUX_SOCKET", chroot_block)

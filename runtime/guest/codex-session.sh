@@ -48,6 +48,9 @@ if [[ "${CODEX_PHONE_CLIENT_COMPAT:-0}" == 1 ]]; then
     export CODEX_NATIVE_PROJECT_ACCESS=ordinary-uid
     # GTK native pickers are independent of the Chromium content zoom.
     export GDK_SCALE=2 GDK_DPI_SCALE=1
+    if python3 -B /usr/local/lib/codex/codex_foldable.py --enabled; then
+        export GDK_SCALE=1
+    fi
     python3 -B /usr/local/lib/codex/codex_native_dialogs.py prepare
 fi
 source /usr/local/lib/codex/codex-graphics.sh

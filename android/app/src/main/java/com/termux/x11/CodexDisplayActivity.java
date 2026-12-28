@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat;
 
 /** Automatic ChatGPT launch; the display connection screen is never a menu. */
 public abstract class CodexDisplayActivity extends MainActivity {
+    private com.ai.codex.picker.PickerHost picker;
+    private boolean resumed;
     private static final String STATE_PHASE = "codex.runtime.phase";
     private static final String STATE_DETAIL = "codex.runtime.detail";
     private static final String STATE_LAUNCH = "codex.runtime.launchPending";
@@ -46,6 +48,14 @@ public abstract class CodexDisplayActivity extends MainActivity {
     private final BroadcastReceiver status = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             phase = intent.getStringExtra("phase");
+            String token = intent.getStringExtra("pickerSession");
+            if (picker != null && (!picker.token.equals(token) || "stopped".equals(phase) || "stopping".equals(phase))) {
+                picker.close(); picker = null;
+            }
+            if (picker == null && "ready".equals(phase) && token != null) try {
+                picker = new com.ai.codex.picker.PickerHost(CodexDisplayActivity.this, token);
+                picker.active(resumed);
+            } catch (java.io.IOException error) { android.util.Log.w("CodexPicker", "选择器尚未就绪", error); }
             failure = intent.getStringExtra("detail");
             if (startup != null) ((com.ai.codex.StartupLogView) startup.findViewById(com.ai.codex.R.id.startup_logs))
                     .setTranscript(intent.getStringExtra(CodexRuntimeService.EXTRA_STARTUP_LOG));
@@ -91,8 +101,19 @@ public abstract class CodexDisplayActivity extends MainActivity {
     }
     @Override public void onResume() {
         super.onResume();
+        resumed = true;
+        if (picker != null) picker.active(true);
         // A recreated display must be able to reconnect without starting Linux.
         sendBroadcast(new Intent(CodexRuntimeService.ACTION_QUERY_STATUS).setPackage(getPackageName()));
+    }
+    @Override public void onPause() {
+        resumed = false;
+        if (picker != null) picker.active(false);
+        super.onPause();
+    }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == com.ai.codex.picker.PickerHost.REQUEST && picker != null) picker.result(result, data);
     }
     protected final void requestRuntimeLaunch() {
         launchGate.request(SystemClock.elapsedRealtimeNanos());
@@ -147,6 +168,7 @@ public abstract class CodexDisplayActivity extends MainActivity {
         startup.findViewById(com.ai.codex.R.id.startup_details).setVisibility(failed || waiting ? View.VISIBLE : View.GONE);
     }
     @Override protected void onDestroy() {
+        if (picker != null) { picker.close(); picker = null; }
         unregisterReceiver(status);
         super.onDestroy();
     }

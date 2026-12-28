@@ -299,6 +299,7 @@ public final class CodexRuntimeService extends Service {
     }
     private void broadcastPhase() {
         sendBroadcast(new Intent(ACTION_STATUS).setPackage(getPackageName()).putExtra("phase", phase)
+                .putExtra("pickerSession", sessionToken)
                 .putExtra("detail", phaseDetail).putExtra(EXTRA_PHASE_TIME, phaseAt)
                 .putExtra(EXTRA_STARTUP_LOG, startupLog.snapshot()));
     }
@@ -861,8 +862,51 @@ public final class CodexRuntimeService extends Service {
                     }
                     if (localTools != null) binds.add(localTools);
                     if (desktop != null) binds.add(new java.io.File(desktop));
+
+                    // Match the PRoot launch contract for display policy, shared
+                    // storage, app files and the native file picker.
+                    java.io.File displayLayout = com.ai.codex.CodexFoldableLayout.initialize(this);
+                    guestEnv.add("CODEX_DISPLAY_STATE=/run/codex-display/layout.json");
+                    guestEnv.add("CODEX_PICKER_DIR=/tmp/picker-" + token);
+                    java.io.File pickerDir = new java.io.File(temp, "picker-" + token);
+                    if (!pickerDir.isDirectory() && !pickerDir.mkdirs())
+                        throw new IOException("Cannot create picker exchange directory");
+                    java.util.List<String> pickerRoots = new java.util.ArrayList<>();
+                    String workspaceRoot = nativeEndpoint != null && nativeEndpoint.directNative()
+                            ? nativeEndpoint.workspace() : identity.home;
+                    pickerRoots.add(workspaceRoot);
+                    pickerRoots.add(new java.io.File(getFilesDir(), "projects").getCanonicalPath());
+                    boolean allFiles = android.os.Environment.isExternalStorageManager();
+                    String externalRoot = android.os.Environment.getExternalStorageDirectory().getCanonicalPath();
+                    if (allFiles) {
+                        pickerRoots.add(externalRoot);
+                        guestEnv.add("CODEX_TERMUX_SHARED_STORAGE=" + externalRoot);
+                    }
+                    org.json.JSONArray pickerArray = new org.json.JSONArray();
+                    java.util.LinkedHashSet<String> pickerUnique = new java.util.LinkedHashSet<>();
+                    for (String rootPath : pickerRoots) {
+                        java.io.File candidate = new java.io.File(rootPath);
+                        if (candidate.isDirectory()) pickerUnique.add(candidate.getCanonicalPath());
+                    }
+                    for (String rootPath : pickerUnique) pickerArray.put(rootPath);
+                    guestEnv.add("CODEX_PICKER_ROOTS=" + pickerArray.toString());
+
                     List<String> mapped = new ArrayList<>();
-                    mapped.add(temp.getAbsolutePath() + ":/tmp");
+                    java.util.LinkedHashSet<String> mappedUnique = new java.util.LinkedHashSet<>();
+                    mappedUnique.add(temp.getAbsolutePath() + ":/tmp");
+                    mappedUnique.add(displayLayout.getAbsolutePath() + ":/run/codex-display");
+                    // Preserve /data/data and /data/user/0 aliases for shared files, matching PRoot.
+                    java.io.File filesCanonical = getFilesDir().getCanonicalFile();
+                    mappedUnique.add(getFilesDir().getAbsolutePath() + ":" + getFilesDir().getAbsolutePath());
+                    mappedUnique.add(filesCanonical.getAbsolutePath() + ":" + filesCanonical.getAbsolutePath());
+                    java.io.File legacyFiles = new java.io.File("/data/data/" + getPackageName(), "files");
+                    if (legacyFiles.getCanonicalFile().equals(filesCanonical))
+                        mappedUnique.add(legacyFiles.getAbsolutePath() + ":" + legacyFiles.getAbsolutePath());
+                    if (allFiles) {
+                        mappedUnique.add("/storage:/storage");
+                        mappedUnique.add(externalRoot + ":/sdcard");
+                    }
+                    mapped.addAll(mappedUnique);
                     List<String> guest = new ArrayList<>(List.of("/bin/bash", "/usr/local/bin/codex-session"));
                     // A desktop session is long-lived; the launcher still needs a
                     // finite bound, so allow a day and let stop() end it earlier.

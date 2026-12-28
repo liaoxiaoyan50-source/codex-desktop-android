@@ -1,0 +1,5 @@
+<resources>
+    <style name="PickerDialogBase" parent="@android:style/Theme.Material.Dialog.NoActionBar">
+        <item name="android:colorAccent">#8ED5B8</item>
+    </style>
+</resources>
