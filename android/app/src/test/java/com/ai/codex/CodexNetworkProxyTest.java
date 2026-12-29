@@ -54,7 +54,7 @@ public final class CodexNetworkProxyTest {
                 CodexNetworkProxy.parseConnectAuthority(value);
                 fail("invalid authority accepted: " + value);
             } catch (IllegalArgumentException expected) {
-                assertFalse(expected.getMessage() == null ? "" : expected.getMessage().contains("openai"));
+                assertFalse(expected.getMessage() != null && expected.getMessage().contains("openai"));
             }
         }
     }
