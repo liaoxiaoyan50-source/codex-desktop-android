@@ -26,5 +26,5 @@ test('provider accepts a co-installed application-owned tools directory', async 
   const paths = { nodeModulesPath: tools, pythonLibrariesPath: tools };
   const output = provider.integrate({ validatePaths: async value => value, diagnose: async value => value,
     instructions: (_paths, _options) => 'base instructions' }).instructions(paths, {});
-  assert.match(output, /Codex Android compatibility distribution|OpenAI Linux ARM64 bundle/);
+  assert.match(output, /Codex Linux ARM64 compatibility distribution/);
 });

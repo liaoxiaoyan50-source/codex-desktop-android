@@ -15,6 +15,7 @@ COMMANDS = {
     "python3": "/usr/bin/python3", "pip3": "/usr/bin/pip3", "rg": "/usr/bin/rg",
     "node": "/usr/lib/chatgpt/resources/cua_node/bin/node",
     "npm": "/usr/bin/npm", "npx": "/usr/bin/npx",
+    "jq": "/usr/bin/jq", "curl": "/usr/bin/curl",
     "gcc": "/usr/bin/gcc", "g++": "/usr/bin/g++",
     "diff": "/usr/bin/diff", "tar": "/usr/bin/tar",
     "gzip": "/usr/bin/gzip", "xz": "/usr/bin/xz",

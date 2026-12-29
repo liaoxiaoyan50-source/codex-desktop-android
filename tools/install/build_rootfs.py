@@ -31,7 +31,7 @@ PACKAGES = (
     "python3", "python3-pip", "python3-websockets", "python3-secretstorage", "dbus-x11",
     "gnome-keyring", "xfwm4", "wmctrl", "xkb-data", "fonts-dejavu-core",
     "fonts-noto-core", "fonts-noto-cjk", "fonts-noto-color-emoji", "fontconfig", "git", "xz-utils",
-    "npm", "make", "poppler-utils", "ripgrep", "zip", "unzip",
+    "npm", "make", "poppler-utils", "ripgrep", "jq", "curl", "zip", "unzip",
     "libgtk-3-0t64", "libnotify4", "libnss3", "xdg-utils", "libatspi2.0-0t64",
     "libdrm2", "libgbm1", "libxcb-dri3-0", "libglib2.0-bin", "libasound2t64",
     "libatk-bridge2.0-0t64", "libatk1.0-0t64", "libcairo2", "libcups2t64",

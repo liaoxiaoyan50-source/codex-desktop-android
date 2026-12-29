@@ -316,6 +316,52 @@ function integrate(original) {
   };
 }
 
+// The reviewed clients probe network requirements/configuration before
+// creating its task connection. That short-lived probe must not acquire and
+// close the task executor's one-shot native bootstrap. Only that fixed probe
+// function receives this adapter (26.1016: Qc; 26.1021: xl, the dedicated
+// --print-startup-config runner); ordinary task transports are unchanged.
+function integrateNetworkProbe(original, runtime = {}) {
+  const platform = runtime.platform ?? process.platform;
+  const arch = runtime.arch ?? process.arch;
+  const verifyExecutable = runtime.verifyExecutable ?? (filename => {
+    if (!fs.lstatSync(filename).isFile()) throw Error('Official configuration probe is not a regular executable');
+    fs.accessSync(filename, fs.constants.X_OK);
+  });
+  return function (options, ...args) {
+    const env = options?.env;
+    if (platform !== 'linux' || !['arm64', 'aarch64'].includes(arch) ||
+        env?.CODEX_PHONE_CLIENT_COMPAT !== '1' || !env.CODEX_NATIVE_BOOTSTRAP ||
+        options.executablePath !== '/usr/local/bin/codex-native') {
+      return original.call(this, options, ...args);
+    }
+    if (options.spawnCommand != null || options.spawnArgs != null || options.wslDistro != null)
+      throw Error('Unsupported startup configuration probe transport');
+    const desktop = env.CODEX_PHONE_DESKTOP_DIR;
+    if (desktop !== undefined && desktop !== '/usr/lib/chatgpt' &&
+        !/^\/usr\/local\/lib\/codex\/desktops\/[0-9]{2}\.[0-9]{4}\.[0-9]{4,6}-[a-f0-9]{16}$/.test(desktop))
+      throw Error('Invalid installed desktop directory');
+    const executablePath = path.posix.join(desktop ?? '/usr/lib/chatgpt', 'resources/codex');
+    verifyExecutable(executablePath);
+    // Preserve the real CLI options, configuration layers, auth policy and
+    // environment. The bundled official program has no Codex native-session
+    // extension. The original probe reads startup configuration/requirements
+    // and optionally performs its existing policy-directed sign-out.
+    return original.call(this, { ...options, executablePath }, ...args);
+  };
+}
+
+// 26.1103 resolves a launch specification before its dedicated startup runner.
+// Adapt only the fixed print-config probe after the official resolver succeeds.
+function integrateStartupTransportResolver(original, runtime = {}) {
+  const selectProbe = integrateNetworkProbe(value => value, runtime);
+  return async function (options, ...args) {
+    const result = await original.call(this, options, ...args);
+    if (!result || options?.startupCommand?.args?.[0] !== '--print-startup-config') return result;
+    return selectProbe(result);
+  };
+}
+
 // The desktop onboarding mode also controls geometry, independently of the
 // rendered route. Keep login/welcome content but use normal window geometry.
 function phoneWindowMode(value, env = process.env) {
@@ -395,7 +441,9 @@ function installPhoneFullscreen(electron, env = process.env) {
 
 // Chromium ignores credentials embedded in a --proxy-server URL. The launch
 // arguments and HTTP(S)_PROXY values carry only the loopback endpoint; supply
-// this launch's token when Chromium raises the proxy's Basic challenge.
+// this launch's token when Chromium raises the proxy's Basic challenge. The
+// loopback endpoint admits the public Internet and refuses private, loopback,
+// link-local, multicast and single-label destinations.
 function installProxyAuthentication(electron, env = process.env) {
   if (env.CODEX_PHONE_CLIENT_COMPAT !== '1') return false;
   const endpoint = env.CODEX_NETWORK_PROXY;
@@ -405,23 +453,43 @@ function installProxyAuthentication(electron, env = process.env) {
   const installed = Symbol.for('codex.proxyAuthentication.v3');
   if (electron.app[installed]) return true;
   electron.app[installed] = true;
+
+  // Electron can report a proxy challenge whose `host` is the target site
+  // (for example chatgpt.com:443), not this launch's loopback proxy. The app
+  // only installs one trusted proxy for this guest, so an `isProxy` challenge
+  // must be answered regardless of the reported host. Keep a header fallback
+  // for Electron revisions that omit `isProxy` on proxy auth.
   const hasProxyChallenge = details => {
     const headers = details?.responseHeaders;
     if (!headers || typeof headers !== 'object') return false;
     return Object.keys(headers).some(name => name.toLowerCase() === 'proxy-authenticate');
   };
   const answered = new WeakSet();
-  const answer = (_event, _webContents, details, authInfo, callback) => {
-    if (!authInfo || typeof callback !== 'function') return false;
-    if (authInfo.isProxy !== true && !hasProxyChallenge(details)) return false;
+  const safe = value => typeof value === 'string' || typeof value === 'number' ? String(value).slice(0, 80) : '';
+  const answer = (event, _webContents, details, authInfo, callback) => {
+    const usable = Boolean(authInfo) && typeof callback === 'function';
+    const headerChallenge = hasProxyChallenge(details);
+    const proxy = authInfo?.isProxy === true;
+    console.error('[codex-proxy] observed auth challenge host=' + safe(authInfo?.host) +
+      ' port=' + safe(authInfo?.port) + ' scheme=' + safe(authInfo?.scheme) +
+      ' reportedProxy=' + String(authInfo?.isProxy) +
+      ' headerChallenge=' + String(headerChallenge) + ' usable=' + String(usable));
+    if (!usable) return false;
+    if (!proxy && !headerChallenge) return false;
     if (answered.has(callback)) return true;
     answered.add(callback);
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    console.error('[codex-proxy] answering proxy challenge host=' + safe(authInfo.host) +
+      ' port=' + safe(authInfo.port) + ' scheme=' + safe(authInfo.scheme) +
+      ' reportedProxy=' + String(authInfo.isProxy));
     callback('codex', token);
     return true;
   };
   const login = (event, webContents, details, authInfo, callback) =>
     answer(event, webContents, details, authInfo, callback);
+
   electron.app.on('login', login);
+
   const sessions = new WeakSet();
   const contentsBound = new WeakSet();
   const attachSession = session => {
@@ -434,15 +502,49 @@ function installProxyAuthentication(electron, env = process.env) {
     attachSession(contents.session);
     if (!contentsBound.has(contents) && typeof contents.on === 'function') {
       contentsBound.add(contents);
-      contents.on('did-create-window', child => bindContents(child.webContents));
+      contents.on('login', login);
     }
   };
-  electron.app.on('browser-window-created', (_event, window) => bindContents(window?.webContents));
-  const existing = () => {
-    if (typeof electron.BrowserWindow?.getAllWindows === 'function')
-      electron.BrowserWindow.getAllWindows().forEach(window => bindContents(window.webContents));
+
+  attachSession(electron.session?.defaultSession);
+  for (const contents of electron.webContents?.getAllWebContents?.() ?? []) bindContents(contents);
+  electron.app.on('web-contents-created', (_event, contents) => bindContents(contents));
+
+  // Chromium's Linux proxy resolver drops proxy authentication parameters and
+  // its CONNECT path does not emit Electron's login event for a bare 407. Keep
+  // the loopback endpoint (the chroot guest cannot connect directly), and let
+  // the proxy admit public Internet CONNECT while refusing private targets.
+  const pinned = new WeakSet();
+  const pin = async session => {
+    if (!session || pinned.has(session)) return;
+    pinned.add(session);
+    try {
+      const setProxy = typeof session.setProxy === 'function'
+        ? session.setProxy.bind(session)
+        : undefined;
+      if (typeof setProxy !== 'function') {
+        // Electron may wrap the Session object; the command-line proxy switch
+        // still routes requests.
+        console.error('[codex-proxy] optional session proxy pin unavailable');
+        return;
+      }
+      await setProxy({
+        mode: 'fixed_servers',
+        proxyRules: 'http://' + endpoint,
+        proxyBypassRules: '<-loopback>',
+      });
+      console.error('[codex-proxy] pinned fixed proxy');
+    } catch (error) {
+      console.error('[codex-proxy] session proxy pin failed: ' + (error?.message ?? error));
+    }
   };
-  if (electron.app.isReady()) existing(); else electron.app.once('ready', existing);
+  const pinAll = () => {
+    if (electron.session?.defaultSession) pin(electron.session.defaultSession);
+    for (const contents of electron.webContents?.getAllWebContents?.() ?? []) pin(contents.session);
+  };
+  if (electron.app.isReady?.()) pinAll();
+  else if (typeof electron.app.once === 'function') electron.app.once('ready', pinAll);
+  electron.app.on('web-contents-created', (_event, contents) => pin(contents?.session));
   return true;
 }
 
@@ -453,4 +555,4 @@ if (process.versions.electron && process.type === 'browser' && process.env.CODEX
 
 // Keep the existing ASAR adapter's entry point and reviewed bytes unchanged.
 // Older installed adaptations receive the same complete request preparation.
-module.exports = { integrate, installPhoneFullscreen, installProxyAuthentication, phoneWindowMode, termuxRuntimePaths, termuxProjectParams: termuxRequestParams, termuxRequestParams, termuxEnvironmentInstructions, readConfig, manifest, copyArchive, validate, officialUrl };
+module.exports = { integrate, integrateNetworkProbe, integrateStartupTransportResolver, installPhoneFullscreen, installProxyAuthentication, phoneWindowMode, termuxRuntimePaths, termuxProjectParams: termuxRequestParams, termuxRequestParams, termuxEnvironmentInstructions, readConfig, manifest, copyArchive, validate, officialUrl };

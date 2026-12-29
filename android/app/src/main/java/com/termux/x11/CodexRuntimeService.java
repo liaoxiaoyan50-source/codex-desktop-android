@@ -314,6 +314,10 @@ public final class CodexRuntimeService extends Service {
         getSystemService(NotificationManager.class).notify(1, runtimeNotification());
         broadcastPhase();
         if ("ready".equals(next)) {
+            // A successful start retires the previous failure report so the
+            // diagnostic file always describes the current installation.
+            try { java.nio.file.Files.deleteIfExists(
+                    new File(getFilesDir(), "last-startup-error.txt").toPath()); } catch (Exception ignored) { }
             recovery.ready(SystemClock.elapsedRealtime());
             if (!saveRecovery()) { beginShutdown(); return; }
             automaticRecovery = false;
@@ -840,6 +844,7 @@ public final class CodexRuntimeService extends Service {
                     // Bind a one-launch authenticated CONNECT endpoint in this
                     // app process, where INTERNET is already granted.
                     activeProxy = com.ai.codex.CodexNetworkProxy.start();
+                    activeProxy.publishStatusTo(new java.io.File(getFilesDir(), "network-proxy-status.json"));
                     guestEnv.add("CODEX_NETWORK_PROXY=" + activeProxy.proxyUrl());
                     guestEnv.add("CODEX_NETWORK_PROXY_TOKEN=" + activeProxy.token());
                     publishToolProxy(activeProxy.proxyUrl());

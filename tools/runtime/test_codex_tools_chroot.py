@@ -225,16 +225,19 @@ class ChrootInvocationTest(unittest.TestCase):
     def test_core_debian_tool_aliases_are_declared(self):
         source = (Path(__file__).resolve().parent / "codex_tools.py").read_text(encoding="utf-8")
         for name in ('"python3": "/usr/bin/python3"', '"pip3": "/usr/bin/pip3"',
-                     '"rg": "/usr/bin/rg"', '"npm": "/usr/bin/npm"', '"npx": "/usr/bin/npx"'):
+                     '"rg": "/usr/bin/rg"', '"npm": "/usr/bin/npm"', '"npx": "/usr/bin/npx"',
+                     '"jq": "/usr/bin/jq"', '"curl": "/usr/bin/curl"'):
             self.assertIn(name, source)
         launcher = (Path(__file__).resolve().parent / "codex-tools-launcher.c").read_text(encoding="utf-8")
-        for name in ('"python3"', '"pip3"', '"rg"'):
+        for name in ('"python3"', '"pip3"', '"rg"', '"jq"', '"curl"'):
             self.assertIn(name, launcher)
         java = (Path(__file__).resolve().parents[2]
                 / "android/app/src/main/java/com/ai/codex/CodexLocalTools.java").read_text(encoding="utf-8")
         self.assertIn('"python3", "pip3", "rg"', java)
+        self.assertIn('"jq"', java)
+        self.assertIn('"curl"', java)
         rootfs = (Path(__file__).resolve().parents[2] / "tools/install/build_rootfs.py").read_text(encoding="utf-8")
-        for package in ("python3-pip", "npm", "make", "poppler-utils", "ripgrep", "zip", "unzip"):
+        for package in ("python3-pip", "npm", "make", "poppler-utils", "ripgrep", "jq", "curl", "zip", "unzip"):
             self.assertIn('"' + package + '"', rootfs)
 
     def test_proot_fallback_when_chroot_disabled(self):
@@ -265,6 +268,51 @@ class ChrootInvocationTest(unittest.TestCase):
         truncated = path[:path.rfind("/")]
         self.assertIn("/lib/arm64/", path)
         self.assertNotIn("/lib/arm64/", truncated)
+
+
+    def test_native_launcher_extracts_package_from_real_device_path(self):
+        import shutil
+        import subprocess
+        import tempfile
+        cc = shutil.which("cc") or shutil.which("gcc")
+        self.assertIsNotNone(cc, "C compiler required for launcher parser test")
+        launcher = Path(__file__).resolve().parent / "codex-tools-launcher.c"
+        harness = (
+            '#define _POSIX_C_SOURCE 200809L\n'
+            '#include <limits.h>\n'
+            '#include <unistd.h>\n'
+            '#include <stdio.h>\n'
+            '#define main codex_tools_launcher_main\n'
+            f'#include "{launcher}"\n'
+            '#undef main\n'
+            'int main(int argc, char **argv) {\n'
+            '  for (int i = 1; i < argc; ++i) {\n'
+            '    char out[256] = {0};\n'
+            '    int rc = installed_package(argv[i], out, sizeof out);\n'
+            '    printf("%d:%s\\n", rc, rc == 0 ? out : "");\n'
+            '  }\n'
+            '  return 0;\n'
+            '}\n'
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "test.c"
+            binary = Path(temp) / "test"
+            source.write_text(harness)
+            subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                            str(source), "-o", str(binary)], check=True)
+            full = ("/data/app/~~DxNhaWDvCxeRgJgL3EDX8w==/"
+                    "com.ai.codex.dev-b6YxrG6quUXoE1stI3QyDw==/lib/arm64/libcodex_tools_launcher.so")
+            trimmed = full.rsplit("/", 1)[0]
+            invalid = [
+                "/data/app/~~abc==/com.ai.codex.dev-xyz==/lib/arm64_wrong/libcodex_tools_launcher.so",
+                "/data/app/lib/arm64/libcodex_tools_launcher.so",
+                "/data/user/0/com.ai.codex.dev/files/codex-tools/bin/python3",
+            ]
+            out = subprocess.check_output([str(binary), full, trimmed, *invalid], text=True).splitlines()
+        self.assertEqual(out[0], "0:com.ai.codex.dev", out)
+        self.assertEqual(out[1], "0:com.ai.codex.dev", out)
+        for line in out[2:]:
+            self.assertTrue(line.startswith("-1:"), line)
 
     def test_java_declares_chroot_capability_in_installation_json(self):
         java = (Path(__file__).resolve().parents[2]

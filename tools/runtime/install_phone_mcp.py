@@ -59,11 +59,15 @@ def prepare(env=None):
         after=tomllib.loads(path.read_text(encoding='utf-8'))
         expected={**before,'mcp_servers':expected_servers}
         if after != expected: raise RuntimeError('Android MCP config write changed unrelated settings')
-    target=home/'skills/codex-phone/SKILL.md'
-    contents=Path(SKILL).read_bytes()
-    target.parent.mkdir(parents=True,exist_ok=True)
-    if not target.exists() or target.read_bytes()!=contents:
-        temp=target.with_suffix('.next');temp.write_bytes(contents);temp.replace(target)
+    skills=home/'skills'
+    skills.mkdir(parents=True,exist_ok=True)
+    for name,source in (('codex-phone',SKILL),('codex-android',str(SHARE/PLUGIN/'skills/android/SKILL.md'))):
+        target=skills/name/'SKILL.md'
+        try: contents=Path(source).read_bytes()
+        except FileNotFoundError: continue
+        target.parent.mkdir(parents=True,exist_ok=True)
+        if not target.exists() or target.read_bytes()!=contents:
+            temp=target.with_suffix('.next');temp.write_bytes(contents);temp.replace(target)
     return {'phoneMcp':'registered','androidMcp':'registered','skill':'installed'}
 
 if __name__=='__main__': print(json.dumps(prepare()))

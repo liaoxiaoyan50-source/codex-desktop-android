@@ -10,27 +10,37 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class CodexNetworkProxyTest {
-    @Test public void acceptsOnlyExplicitCodexOrigins() {
-        // The proxy exists only for Codex networking, not as a general-purpose
-        // Android proxy for any process that discovers the loopback port.
+    @Test public void acceptsPublicInternetAndRefusesPrivateOrLoopbackTargets() {
+        // The endpoint serves the in-app browser, so any public host is
+        // admissible on its normal port. It must never become a pivot into the
+        // phone's own network, so private, loopback, link-local, multicast and
+        // single-label names stay refused.
+        assertTrue(CodexNetworkProxy.isAllowedTarget("example.com", 443));
+        assertTrue(CodexNetworkProxy.isAllowedTarget("example.com", 80));
         assertTrue(CodexNetworkProxy.isAllowedTarget("openai.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("api.openai.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("chatgpt.com", 443));
-        assertTrue(CodexNetworkProxy.isAllowedTarget("ab.chatgpt.com", 443));
-        assertTrue(CodexNetworkProxy.isAllowedTarget("chat.openai.com", 443));
-        assertTrue(CodexNetworkProxy.isAllowedTarget("persistent.oaistatic.com", 443));
-        assertTrue(CodexNetworkProxy.isAllowedTarget("statsig.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("statsig.anthropic.com", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("github.com", 443));
-        assertTrue(CodexNetworkProxy.isAllowedTarget("featuregates.org", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("registry.npmjs.org", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("pypi.org", 443));
         assertTrue(CodexNetworkProxy.isAllowedTarget("files.pythonhosted.org", 443));
-        assertFalse(CodexNetworkProxy.isAllowedTarget("example.com", 443));
-        assertFalse(CodexNetworkProxy.isAllowedTarget("api.openai.com.evil.test", 443));
-        assertFalse(CodexNetworkProxy.isAllowedTarget("openai.com", 80));
         assertFalse(CodexNetworkProxy.isAllowedTarget("localhost", 443));
         assertFalse(CodexNetworkProxy.isAllowedTarget("127.0.0.1", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("10.0.0.1", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("172.16.0.1", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("192.168.1.1", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("169.254.169.254", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("100.64.0.1", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("::1", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("fe80::1", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("fc00::1", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("intranet", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("printer.local", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("box.internal", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("example.com.", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("user@example.com", 443));
+        assertFalse(CodexNetworkProxy.isAllowedTarget("example.com", 0));
     }
 
     @Test public void parsesConnectAuthorityWithoutFollowingAmbiguousSyntax() {
@@ -61,16 +71,54 @@ public final class CodexNetworkProxyTest {
         assertFalse(response.contains("407"));
     }
 
-    @Test public void rejectsNonConnectMethodsWithoutOpeningAnUpstream() throws Exception {
+    @Test public void blocksPrivateTargetsBeforeOpeningAnUpstream() throws Exception {
         FakeSocket client = new FakeSocket(
-                "GET /wham/usage HTTP/1.1\r\nHost: api.openai.com\r\n"
-                        + "Proxy-Authorization: Bearer the-secret\r\n\r\n");
+                "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n");
         CodexNetworkProxy.serve(client, "the-secret", (host, port) -> {
-            fail("non-CONNECT request reached the network");
+            fail("private target reached the network");
             return null;
         });
         String response = client.output.toString(StandardCharsets.US_ASCII.name());
-        assertTrue(response.startsWith("HTTP/1.1 405 "));
+        assertTrue(response.startsWith("HTTP/1.1 403 "));
+    }
+
+    @Test public void forwardsPlainHttpForPublicHostsAfterAdmission() throws Exception {
+        FakeSocket client = new FakeSocket(
+                "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        final ByteArrayOutputStream sent = new ByteArrayOutputStream();
+        Socket upstream = new Socket() {
+            @Override public java.io.InputStream getInputStream() {
+                return new ByteArrayInputStream(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                                .getBytes(StandardCharsets.US_ASCII));
+            }
+            @Override public java.io.OutputStream getOutputStream() { return sent; }
+            @Override public void setSoTimeout(int value) {}
+            @Override public synchronized void close() {}
+        };
+        final String[] connected = new String[2];
+        CodexNetworkProxy.serve(client, "the-secret", (host, port) -> {
+            connected[0] = host;
+            connected[1] = Integer.toString(port);
+            return upstream;
+        });
+        assertEquals("example.com", connected[0]);
+        assertEquals("80", connected[1]);
+        assertTrue(sent.toString(StandardCharsets.US_ASCII.name())
+                .startsWith("GET / HTTP/1.1\r\n"));
+        assertTrue(client.output.toString(StandardCharsets.US_ASCII.name())
+                .contains("HTTP/1.1 200 OK"));
+    }
+
+    @Test public void refusesPlainHttpForPrivateHosts() throws Exception {
+        FakeSocket client = new FakeSocket(
+                "GET http://192.168.1.10/ HTTP/1.1\r\nHost: 192.168.1.10\r\n\r\n");
+        CodexNetworkProxy.serve(client, "the-secret", (host, port) -> {
+            fail("private target reached the network");
+            return null;
+        });
+        String response = client.output.toString(StandardCharsets.US_ASCII.name());
+        assertTrue(response.startsWith("HTTP/1.1 403 "));
     }
 
     private static final class FakeSocket extends Socket {

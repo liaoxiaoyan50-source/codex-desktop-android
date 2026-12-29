@@ -16,13 +16,16 @@ extern char **environ;
  * is split at its first '-'. Returns 0 on success, -1 when the path has no
  * recognizable installed APK layout. */
 static int installed_package(const char *executable, char *out, size_t capacity) {
-    /* main() strips the final filename before calling us, so the executable
-     * path ends with "/lib/arm64" with no trailing slash. */
+    /* Accept the full /proc/self/exe form ending in
+     * "/lib/arm64/libcodex_tools_launcher.so" and a path already trimmed to
+     * ".../lib/arm64": the package component is the directory segment that
+     * precedes "/lib/arm64", never the architecture directory itself. */
     static const char marker[] = "/lib/arm64";
     const char *lib = strstr(executable, marker);
     if (lib == NULL || strncmp(executable, "/data/app/", 10) != 0) return -1;
-    const char *end = lib + sizeof(marker) - 1;
-    if (*end != '\0' && *end != '/') return -1;
+    const char *after = lib + sizeof(marker) - 1;
+    if (*after != '\0' && *after != '/') return -1;
+    const char *end = lib;
     const char *start = end;
     while (start > executable && start[-1] != '/') start--;
     /* The package component must sit below the /data/app root itself, never
@@ -44,7 +47,7 @@ static int installed_package(const char *executable, char *out, size_t capacity)
 int main(int argc, char **argv) {
     static const char *names[] = {"codex-tools", "git", "make", "python3", "pip3", "rg",
                                   "node", "npm", "npx",
-                                  "gcc", "g++", "diff", "tar", "gzip", "xz",
+                                  "gcc", "g++", "diff", "tar", "gzip", "xz", "jq", "curl",
                                   "workspace-node", "workspace-python3", "pnpm", "pdftoppm", "pdftotext",
                                   "pdfinfo", "libreoffice", "soffice", "heif-convert", "JxrDecApp"};
     const char *name = strrchr(argv[0], '/');

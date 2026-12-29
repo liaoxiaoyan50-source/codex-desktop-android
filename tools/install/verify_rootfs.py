@@ -25,7 +25,7 @@ REQUIRED_PACKAGES = frozenset({
     "libgcc-s1", "libstdc++6", "bash", "dash", "coreutils", "python3",
     "python3-websockets", "python3-secretstorage", "dbus-daemon", "dbus-x11",
     "gnome-keyring", "xfwm4", "wmctrl", "xkb-data", "fontconfig",
-    "fonts-dejavu-core", "fonts-noto-color-emoji", "git", "libvulkan1",
+    "fonts-dejavu-core", "fonts-noto-color-emoji", "curl", "git", "jq", "libvulkan1",
     "libx11-6", "libx11-xcb1", "libxext6", "libxxf86vm1", "libdrm2",
     "libexpat1", "libxcb1", "libxcb-dri3-0", "libxcb-glx0",
     "libxcb-present0", "libxcb-randr0", "libxcb-shm0", "libxcb-sync1",

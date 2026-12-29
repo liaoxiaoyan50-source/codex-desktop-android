@@ -19,9 +19,10 @@ class GuestNetworkProxyTest(unittest.TestCase):
         self.assertIn('proxy_env="http://codex:${CODEX_NETWORK_PROXY_TOKEN}@${CODEX_NETWORK_PROXY}"', self.session)
         self.assertIn('NO_PROXY', self.session)
         self.assertIn('127.0.0.1', self.session)
-        # Chromium keeps using the loopback endpoint, which admits CONNECT on
-        # its loopback trust boundary and enforces the exact host allow-list.
-        # Native HTTP clients keep the authenticated proxy env.
+        # Chromium keeps using the loopback endpoint, which now admits public
+        # Internet destinations while refusing private, loopback, link-local,
+        # multicast and single-label targets. Native HTTP clients keep the
+        # authenticated proxy env.
         self.assertIn('https_proxy="$proxy_env" http_proxy="$proxy_env"', self.session)
         self.assertIn('--proxy-bypass-list="<-loopback>"', self.session)
         # PRoot remains a supported no-root fallback: absence of the proxy must
@@ -37,6 +38,7 @@ class GuestNetworkProxyTest(unittest.TestCase):
     def test_proxy_is_released_with_the_session(self):
         service = (ROOT / "android/app/src/main/java/com/termux/x11/CodexRuntimeService.java").read_text(encoding="utf-8")
         self.assertIn("activeProxy = com.ai.codex.CodexNetworkProxy.start();", service)
+        self.assertIn('network-proxy-status.json', service)
         self.assertIn("if (activeProxy != null) activeProxy.close();", service)
         self.assertIn('guestEnv.add("CODEX_NETWORK_PROXY=" + activeProxy.proxyUrl());',
                       service)
@@ -89,13 +91,23 @@ class GuestNetworkProxyTest(unittest.TestCase):
         self.assertIn('"127.0.0.1"', java)
         self.assertIn("parseConnectAuthority", java)
         # The upstream connector must be reached only after method and target
-        # admission. Loopback is the trust boundary; the host allow-list is
-        # still mandatory before any outbound connection.
+        # admission. Loopback is the client boundary; public-destination
+        # admission is still mandatory before any outbound connection.
         method = java.index('request[0].equals("CONNECT")')
         target = java.index("isAllowedTarget(host, port)")
         connect = java.index("connector.connect(host, port)")
         self.assertLess(method, target)
         self.assertLess(target, connect)
+
+
+    def test_proxy_status_and_self_check_are_exported(self):
+        service = (ROOT / "android/app/src/main/java/com/termux/x11/CodexRuntimeService.java").read_text(encoding="utf-8")
+        self.assertIn("activeProxy.publishStatusTo(", service)
+        export = (ROOT / "android/app/src/main/java/com/ai/codex/CodexLogExport.java").read_text(encoding="utf-8")
+        self.assertIn('"network-proxy-status.json"', export)
+        java = JAVA.read_text(encoding="utf-8")
+        self.assertIn("selfCheckStarted.compareAndSet(false, true)", java)
+        self.assertIn("new java.net.Proxy(java.net.Proxy.Type.HTTP", java)
 
 
 if __name__ == "__main__":
